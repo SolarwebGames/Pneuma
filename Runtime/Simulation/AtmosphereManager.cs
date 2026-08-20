@@ -332,22 +332,43 @@ namespace SolarWeb.Pneuma.Simulation
 			// Must run before any jobs that read WorldToRegionIndex or DynFace lists.
 			RegionGraphMutator.ProcessQueue();
 
+			// Main-thread: apply heat staged by external callers now that WorldToRegionIndex
+			// reflects this tick's splits, so injections land on the cell's final region.
+			DrainPendingHeat();
+			ApplyHeatSources(elapsedTicks);
+			ApplyHeatSourceAdvection();
+
+			// DEBUG-only safety net: validate (and repair) the dynamic-face row-list lockstep before
+			// any job consumes the lists. Release builds trust that every per-face list is appended /
+			// sized in lockstep at the source (see RegionGraphMutator); the check is compiled out.
+			DebugValidateDynamicFaceLockstep();
+
 			JobHandle handle = default;
 
+			// Per-job crash breadcrumb. In SequentialMode each Complete_X below runs its job
+			// synchronously, so recording the name immediately BEFORE the schedule/complete pair
+			// means the last name on disk is whatever job hard-crashed. See TickCrashTracer.
+			void Trace(string job) => Logging.TickCrashTracer.Mark(SimulationTick, job);
+
 			// Update wind exposure map if needed.
+			Trace("WindExposure");
 			handle = WindMap.UpdateWindExposure(handle);
 			handle = Complete_WindExposure(handle);
 
 			// === Phase 1: Region Physics Sync ===
+			Trace("RegionSync");
 			handle = RegionPhysics.DoSync(handle);
 			handle = Complete_RegionSync(handle);
+			Trace("GatherActiveRegions");
 			handle = RegionPhysics.DoGatherActiveRegions(handle);
 			handle = Complete_GatherActiveRegions(handle);
 
 			// Precompute static and dynamic faces. In sequential mode these run one after the other;
 			// in parallel mode they overlap (both depend on handle, which is not yet completed).
+			Trace("PrecomputeStaticFaces");
 			var staticFaceHandle = RegionPhysics.DoPrecomputeFacePhysics(timeStep, handle);
 			staticFaceHandle = Complete_PrecomputeStaticFaces(staticFaceHandle);
+			Trace("PrecomputeDynamicFaces");
 			var dynamicFaceHandle = RegionPhysics.DoPrecomputeDynamicFacePhysics(timeStep, handle);
 			dynamicFaceHandle = Complete_PrecomputeDynamicFaces(dynamicFaceHandle);
 
@@ -358,44 +379,63 @@ namespace SolarWeb.Pneuma.Simulation
 			bool updateBiological = ticksSinceBiologicalDangerUpdate >= 4;
 			if (updateBiological) ticksSinceBiologicalDangerUpdate = 0;
 
+			Trace("DangerScan");
 			var dangerHandle = DangerScanner.DoComputeDanger(handle, updateBiological);
 			dangerHandle = Complete_DangerScan(dangerHandle);
 
 			// Branch B: Region + Dynamic Diffusion (after both precompute jobs)
 			var precomputeDone = JobHandle.CombineDependencies(staticFaceHandle, dynamicFaceHandle);
 
+			// Opens the transport mass-conservation window; closed after the conservative flux
+			// pipeline below. DEBUG-only, and the sum is one pass over an array already in cache.
+			DebugBeginTransportMassLedger();
+
+			Trace("RegionGasDiffusion");
 			var regionGasHandle = RegionDiffusion.DoGasDiffusion(timeStep, precomputeDone);
 			regionGasHandle = Complete_RegionGasDiffusion(regionGasHandle);
+			Trace("DynamicGasDiffusion");
 			var dynamicGasHandle = DynamicDiffusion.DoGasDiffusion(timeStep, precomputeDone);
 			dynamicGasHandle = Complete_DynamicGasDiffusion(dynamicGasHandle);
 
 			// Sum total flux for liquid entrainment
+			Trace("SumRegionFlux");
 			var sumRegionHandle = RegionDiffusion.DoSumTotalFlux(regionGasHandle);
 			sumRegionHandle = Complete_SumRegionFlux(sumRegionHandle);
+			Trace("SumDynamicFlux");
 			var sumDynamicHandle = DynamicDiffusion.DoSumTotalFlux(dynamicGasHandle);
 			sumDynamicHandle = Complete_SumDynamicFlux(sumDynamicHandle);
 
 			// --- CONSERVATIVE GAS FLUX PIPELINE ---
 			// 1. Clear accumulation buffers
+			Trace("ClearDeltas");
 			var clearHandle = RegionDiffusion.DoClearDeltas(
 					JobHandle.CombineDependencies(sumRegionHandle, sumDynamicHandle));
 			clearHandle = Complete_ApplyRegionGasFlux(clearHandle); // Reusing completion method name for simplicity
 
 			// 2. Accumulate static faces
+			Trace("AccumulateStaticFlux");
 			var accumulateStaticHandle = RegionDiffusion.DoAccumulateFlux(clearHandle);
 			accumulateStaticHandle = Complete_ApplyRegionGasFlux(accumulateStaticHandle);
 
 			// 3. Accumulate dynamic faces
+			Trace("AccumulateDynamicFlux");
 			var accumulateDynamicHandle = DynamicDiffusion.DoAccumulateFlux(accumulateStaticHandle);
 			accumulateDynamicHandle = Complete_ApplyDynamicGasFlux(accumulateDynamicHandle);
 
 			// 4. Apply all accumulated deltas to regions
+			Trace("ApplyConservativeFlux");
 			var finalApplyHandle = RegionDiffusion.DoApplyConservativeFlux(accumulateDynamicHandle);
 			finalApplyHandle = Complete_ApplyDynamicGasFlux(finalApplyHandle);
 
+			// Closes the transport window. Everything after this point (combustion, phase change,
+			// metabolism) legitimately changes mole counts, so the invariant must end here.
+			DebugEndTransportMassLedger(finalApplyHandle);
+
 			// Conductive thermal flux — dynamic must run after static (same TemperatureK array).
+			Trace("RegionConductiveThermal");
 			var regionThermalHandle = RegionDiffusion.DoThermalFlux(timeStep, finalApplyHandle);
 			regionThermalHandle = Complete_RegionConductiveThermal(regionThermalHandle);
+			Trace("DynamicConductiveThermal");
 			var dynamicThermalHandle = DynamicDiffusion.DoThermalFlux(timeStep, regionThermalHandle);
 			dynamicThermalHandle = Complete_DynamicConductiveThermal(dynamicThermalHandle);
 
@@ -403,29 +443,39 @@ namespace SolarWeb.Pneuma.Simulation
 			// PreviousTemperatureK snapshot (set by SyncRegionTotalMoles in Phase 1).
 			// Static advective first; dynamic advective second because it can write to static slots.
 			var conductionDone = JobHandle.CombineDependencies(regionThermalHandle, dynamicThermalHandle);
+			Trace("RegionAdvectiveThermal");
 			var regionAdvectiveHandle = RegionDiffusion.DoAdvectiveThermal(timeStep, conductionDone);
 			regionAdvectiveHandle = Complete_RegionAdvectiveThermal(regionAdvectiveHandle);
+			Trace("DynamicAdvectiveThermal");
 			var dynamicAdvectiveHandle = DynamicDiffusion.DoAdvectiveThermal(timeStep, regionAdvectiveHandle);
 			dynamicAdvectiveHandle = Complete_DynamicAdvectiveThermal(dynamicAdvectiveHandle);
 
+			Trace("StructuralThermalPasses");
 			var thermalDone = RegionDiffusion.DoStructuralThermalPasses(timeStep, dynamicAdvectiveHandle);
 			thermalDone = Complete_StructureAndMassThermal(thermalDone);
 
 			// Reactions depend on fully updated region state
+			Trace("Combustion");
 			var regionHandle = RegionReactions.DoProcessCombustion(timeStep, thermalDone);
 			regionHandle = Complete_Combustion(regionHandle);
+			Trace("PhaseTransitions");
 			regionHandle = RegionReactions.DoPhaseTransitions(timeStep, regionHandle);
 			regionHandle = Complete_PhaseTransitions(regionHandle);
+			Trace("SolidPhaseTransitions");
 			regionHandle = RegionReactions.DoSolidPhaseTransitions(timeStep, regionHandle);
 			regionHandle = Complete_SolidPhaseTransitions(regionHandle);
+			Trace("DetectIgnition");
 			regionHandle = RegionReactions.DoDetectIgnition(regionHandle);
 			regionHandle = Complete_DetectIgnition(regionHandle);
+			Trace("DetectOverpressure");
 			regionHandle = Overpressure.DoDetectOverpressure(regionHandle);
 			regionHandle = Complete_DetectOverpressure(regionHandle);
 
 			// Detect expanding pressure fronts, then equilibrated dynamic regions
+			Trace("DetectBloom");
 			var bloomHandle = DynamicDiffusion.DoDetectBloom(thermalDone);
 			bloomHandle = Complete_DetectBloom(bloomHandle);
+			Trace("DetectEquilibrium");
 			var equilibriumHandle = DynamicDiffusion.DoDetectEquilibrium(bloomHandle);
 			equilibriumHandle = Complete_DetectEquilibrium(equilibriumHandle);
 
@@ -435,38 +485,50 @@ namespace SolarWeb.Pneuma.Simulation
 			// === Phase 3: Final Systems ===
 			// Simplified metabolism and plants run first so they stage gas exchange requests
 			// before the exchanger processes them this tick.
+			Trace("SimplifiedMetabolism");
 			var simplifiedHandle = SimplifiedMetabolism.DoUpdate(timeStep, combinedHandle);
 			simplifiedHandle = Complete_SimplifiedMetabolism(simplifiedHandle);
+			Trace("PlantSimulator");
 			var plantHandle = PlantSimulator.DoUpdate(timeStep, combinedHandle);
 			plantHandle = Complete_PlantSimulator(plantHandle);
 			var preExchangerHandle = JobHandle.CombineDependencies(simplifiedHandle, plantHandle);
 
+			Trace("GasExchanges");
 			var simplifiedExchangerHandle = ExchangerSimulator.DoGasExchanges(timeStep, preExchangerHandle);
 			simplifiedExchangerHandle = Complete_GasExchanges(simplifiedExchangerHandle);
 
+			Trace("RoomTemperatureDeltas");
 			var roomTempDeltaHandle = Maintenance.DoCalculateRoomTemperatureDeltas(simplifiedExchangerHandle);
 			roomTempDeltaHandle = Complete_RoomTemperatureDeltas(roomTempDeltaHandle);
 
+			Trace("AggregateRoomData");
 			var roomAggregateHandle = Maintenance.DoAggregateRoomData(roomTempDeltaHandle);
 			roomAggregateHandle = Complete_AggregateRoomData(roomAggregateHandle);
 
+			Trace("Visuals");
 			var visualsHandle = Visuals.ScheduleVisualsJobs(roomAggregateHandle);
 			visualsHandle = Complete_Visuals(visualsHandle);
 
+			Trace("Breathe");
 			var metabolismHandle = RespiratorySimulator.DoBreathe(timeStep, simplifiedExchangerHandle);
 			metabolismHandle = Complete_Breathe(metabolismHandle);
+			Trace("MetabolismPrecompute");
 			metabolismHandle = RespiratorySimulator.DoPrecompute(metabolismHandle);
 			metabolismHandle = Complete_MetabolismPrecompute(metabolismHandle);
+			Trace("PlasmaDiffusion");
 			metabolismHandle = PlasmaSimulator.DoPlasmaDiffusion(timeStep, metabolismHandle);
 			metabolismHandle = Complete_PlasmaDiffusion(metabolismHandle);
+			Trace("MetabolicReactions");
 			metabolismHandle = PlasmaSimulator.DoMetabolicReactions(timeStep, metabolismHandle);
 			metabolismHandle = Complete_MetabolicReactions(metabolismHandle);
+			Trace("PlasmaFiltration");
 			metabolismHandle = PlasmaSimulator.DoPlasmaFiltration(timeStep, metabolismHandle);
 			metabolismHandle = Complete_PlasmaFiltration(metabolismHandle);
 
 			// Final synchronization — explicitly combine all branches so that every job
 			// (including deferred ActiveIndices consumers) is guaranteed complete before
 			// the next frame's main-thread ActiveIndices.Clear() runs.
+			Trace("FinalCombine");
 			var allSimHandles = JobHandle.CombineDependencies(thermalDone, equilibriumHandle);
 			allSimHandles = JobHandle.CombineDependencies(allSimHandles, dangerHandle, visualsHandle);
 			var combinedFinalHandle = JobHandle.CombineDependencies(metabolismHandle, roomAggregateHandle, allSimHandles);
@@ -475,12 +537,16 @@ namespace SolarWeb.Pneuma.Simulation
 			Visuals.FinalizeVisuals();
 
 			// Main-thread: merge equilibrated dynamic regions back into their parents.
+			Trace("AbsorbEquilibrated");
 			RegionGraphMutator.AbsorbEquilibrated();
 
 			RespiratorySimulator.DoExternalProviderPostStep();
 
 			MetabolismLifecycle.DoCheckMetabolismThresholds();
 			MetabolismLifecycle.DoMetabolismCallbacks();
+
+			// Reached the end of the tick without crashing.
+			Logging.TickCrashTracer.MarkTickComplete(SimulationTick);
 		}
 
 		public static JobHandle CompleteIfNeeded(JobHandle handle)
