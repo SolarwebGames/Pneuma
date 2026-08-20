@@ -40,6 +40,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
 
+    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+    [ReadOnly] public NativeArray<float> InternalMassThermalCapacity;
+
     public NativeArray<float> TemperatureK;
 
     public int GasCount;
@@ -59,6 +62,11 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       float tSelf = TemperatureKSnapshot[simIdx];
       float pSelf = PressureKpa[simIdx];
       float advJoules = 0f;
+
+      // Tracked so the temperature update divides by the capacity of the gas that ends up here,
+      // not the pre-tick snapshot. Net outflow feeds adiabatic expansion cooling instead.
+      float arrivingUMoles = 0f;
+      float departingUMoles = 0f;
 
       for (int i = 0; i < count; i++)
       {
@@ -81,6 +89,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         int nbr = isRegionA ? FaceRegionB[fIdx] : FaceRegionA[fIdx];
 
+        if (inflowUMoles > 0f) arrivingUMoles += inflowUMoles;
+        else departingUMoles -= inflowUMoles;
+
         // Handle pump work heating
         if (FaceActivePumpRate[fIdx] > 0f)
         {
@@ -97,8 +108,18 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         advJoules += ThermalMath.CalculateAdvectiveJoules(inflowHeatCapFlux, TemperatureKSnapshot[nbr], tSelf);
       }
 
+      // Net mass loss expands the gas that stays behind. Only the net matters — a region with
+      // balanced in- and outflow is being flushed, not decompressed.
+      float netOutflow = departingUMoles - arrivingUMoles;
+      if (netOutflow > 0f)
+      {
+        advJoules += ThermalMath.CalculateExpansionCoolingJoules(
+            netOutflow, (float)TotalUMoles[simIdx], tSelf, MixtureMolarCp[simIdx]);
+      }
+
       float temp = TemperatureK[simIdx];
-      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules);
+      float structuralCap = (EnclosingThermalCapacity.IsCreated && simIdx >= 0 && simIdx < EnclosingThermalCapacity.Length) ? (EnclosingThermalCapacity[simIdx] + InternalMassThermalCapacity[simIdx]) : 0f;
+      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules, structuralCap, arrivingUMoles);
       TemperatureK[simIdx] = temp;
     }
   }

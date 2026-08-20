@@ -32,6 +32,7 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
     public int SentinelRegionIndex;
     public float TimeStep;
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
+    [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
 
     [WriteOnly] public NativeArray<float> FaceLimitedVel;
     [WriteOnly] public NativeArray<float> FaceMaxSafeAdvection;
@@ -103,11 +104,29 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
       int destFaceCount = GetFaceCount(destRegIdx);
 
       float molesToFix = absDeltaP * 1000f / (denom + 1e-6f);
-      float pumpCapacity = FaceActivePumpRate[fIdx] * 1e-6f * TimeStep;
 
-      FaceMaxSafeAdvection[fIdx] = math.min(
-          (molesToFix * 0.25f / destFaceCount) + pumpCapacity,
-          (sourceTotalMoles / 1e6f) * 0.5f / sourceFaceCount);
+      // Only a directional pump moves net mass, so only it earns extra net-advection headroom.
+      // A face with no flow direction carries a stirring fan — convective counterflow with zero
+      // net mass transfer, handled in ComputeFaceThermalFlux. Crediting its rate here let a
+      // heated cell shed ~10% of its gas per tick on its own pressure rise, and the expansion
+      // cooling charged against that outflow drove the tile to the 1 K floor within seconds.
+      float pumpCapacity = (FaceFlowDirection[fIdx] != 0)
+          ? FaceActivePumpRate[fIdx] * 1e-6f * TimeStep
+          : 0f;
+
+      // The destination-side equilibration budget is the principled limiter: it is the share of
+      // the pressure gap this face may close in one tick, so it converges without overshoot.
+      float destBudget = (molesToFix * 0.25f / destFaceCount) + pumpCapacity;
+
+      // The source-side cap stops a finite region shedding more than half its contents per face
+      // per tick. An unbounded source has no such failure mode, and applying the cap there meant
+      // inflow from the outdoors was throttled by the sentinel's fictional one-cell inventory
+      // regardless of the pressure difference — hard-capping refill at ~half a cell per face and
+      // making that rate swing with ambient pressure.
+      bool sourceIsSentinel = sourceRegIdx == SentinelRegionIndex;
+      FaceMaxSafeAdvection[fIdx] = sourceIsSentinel
+          ? destBudget
+          : math.min(destBudget, (sourceTotalMoles / 1e6f) * 0.5f / sourceFaceCount);
 
       FaceCombinedTFactor[fIdx] = (RegionTFactor[iA] + RegionTFactor[iB]) * 0.5f;
     }
