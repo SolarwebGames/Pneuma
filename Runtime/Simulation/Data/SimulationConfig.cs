@@ -36,6 +36,8 @@ namespace SolarWeb.Pneuma.Data
 		public float[] CellTopConductivity;
 		public float[] CellBottomPermeability;
 		public float[] CellBottomConductivity;
+		public float[] CellTopRadiativeConductivity;
+		public float[] CellBottomRadiativeConductivity;
 
 		public IReadOnlyList<int> LinkOffsets;
 		public IReadOnlyList<int> LinkCounts;

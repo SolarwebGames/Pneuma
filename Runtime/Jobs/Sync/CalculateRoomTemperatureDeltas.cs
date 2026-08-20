@@ -29,6 +29,8 @@ namespace SolarWeb.Pneuma.Jobs.Sync
 
       float currentRWT = RoomCurrentTemperatureK[rIdx];
       float newSimT = TemperatureK[rIdx];
+      if (currentRWT <= 0f) currentRWT = newSimT;
+
       float deltaT = newSimT - currentRWT;
 
       if (math.abs(deltaT) < 1e-4f)

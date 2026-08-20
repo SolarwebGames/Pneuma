@@ -537,6 +537,283 @@ namespace SolarWeb.Pneuma.Simulation
 		/// </summary>
 		public void AbsorbAllDynamicRegions(bool discardPendingSplits = false)
 			=> RegionGraphMutator.AbsorbAll(discardPendingSplits);
+
+		// ── Deferred heat injection ─────────────────────────────────────────────────────────
+		// Callers such as heaters and coolers run on the host's tick, outside the simulation
+		// tick, and typically pair EnqueueSplit with a heat push into the same cell. Resolving
+		// WorldToRegionIndex at call time returns the *parent room*, because the split is only
+		// materialised by ProcessQueue at the top of the next simulation tick — so the first
+		// pulse into a fresh cell was diluted across the whole room while every later pulse hit
+		// a single cell. Staging the injection and resolving the region inside the tick fixes
+		// that without letting external callers mutate the region graph mid-flight.
+
+		private readonly List<(int worldIdx, float energy, string source)> pendingHeat = new();
+
+		/// <summary>
+		/// Registered by the host layer to apply energy to a resolved region index. Kept as a
+		/// callback so Pneuma does not take a dependency on the host's temperature handler.
+		/// </summary>
+		public Action<int, float, string>? HeatInjector;
+
+		/// <summary>
+		/// Queue energy (host units) for a world cell. Applied early in the next simulation tick,
+		/// after pending splits are materialised, so it lands on the cell's final region.
+		/// </summary>
+		public void EnqueueHeat(int worldIdx, float energy, string source = "PushHeat")
+		{
+			if (worldIdx < 0 || worldIdx >= State.WorldCellCount) return;
+			pendingHeat.Add((worldIdx, energy, source));
+		}
+
+		/// <summary>
+		/// Drains the pending heat queue. Must run after RegionGraphMutator.ProcessQueue() and
+		/// before any job is scheduled.
+		/// </summary>
+		private void DrainPendingHeat()
+		{
+			if (pendingHeat.Count == 0) return;
+
+			var injector = HeatInjector;
+			if (injector != null)
+			{
+				for (int i = 0; i < pendingHeat.Count; i++)
+				{
+					var (worldIdx, energy, source) = pendingHeat[i];
+					int regIdx = State.GridLookups.WorldToRegionIndex[worldIdx];
+					injector(regIdx, energy, source);
+				}
+			}
+
+			pendingHeat.Clear();
+		}
+
+		// ── Thermostatted continuous heat sources ───────────────────────────────────────────
+		// Temperature controllers are appliances, not impulses: they run at a rated power for as
+		// long as a sensor reads on the calling side of a setpoint. Registering a rate here rather
+		// than pushing a lump per host rare-tick lets the thermostat be re-evaluated every
+		// simulation tick, so the appliance supplies only what the space actually needs instead of
+		// overshooting by tens of degrees in a single step and then coasting.
+		//
+		// The thermostat deliberately senses the *enclosing* region, not the injection cell. A real
+		// heater regulates the room while its element runs far hotter than the setpoint; sensing the
+		// element instead caps throughput at whatever conducts out of one tile, which is nowhere
+		// near enough to warm a room. InjectCutoffTempK is what bounds the element, standing in for
+		// an over-temperature trip.
+
+		private readonly struct HeatSource
+		{
+			public readonly int ThermostatWorldIdx;
+			public readonly float EnergyPerGameTick;
+			public readonly float TargetTempK;
+			public readonly bool RunWhileBelowTarget;
+			public readonly float InjectCutoffTempK; // NaN = no limit
+			public readonly string Source;
+			public readonly int ExpirySimTick;
+			public readonly float AdvectionRate; // µmol/s TOTAL forced airflow, split across the cell's permeable faces; 0 = diffusion only
+
+			public HeatSource(int thermostatWorldIdx, float energyPerGameTick, float targetTempK,
+												bool runWhileBelowTarget, float injectCutoffTempK, string source, int expirySimTick,
+												float advectionRate = 0f)
+			{
+				ThermostatWorldIdx = thermostatWorldIdx;
+				EnergyPerGameTick = energyPerGameTick;
+				TargetTempK = targetTempK;
+				RunWhileBelowTarget = runWhileBelowTarget;
+				InjectCutoffTempK = injectCutoffTempK;
+				Source = source;
+				ExpirySimTick = expirySimTick;
+				AdvectionRate = advectionRate;
+			}
+		}
+
+		private readonly Dictionary<int, HeatSource> heatSources = new();
+		private readonly List<int> expiredHeatSources = new();
+		private readonly Dictionary<int, float> parentAdvectionRates = new();
+
+		/// <summary>
+		/// Register (or refresh) a continuous heat source injecting into <paramref name="injectWorldIdx"/>
+		/// while the region enclosing <paramref name="thermostatWorldIdx"/> is on the calling side of
+		/// <paramref name="targetTempK"/>. Keyed by injection cell, so re-registering replaces rather
+		/// than stacking. Lapses <paramref name="ttlSimTicks"/> after the last refresh, which stops a
+		/// despawned appliance without needing a teardown hook.
+		///
+		/// <paramref name="injectCutoffTempK"/> trips the source off when the injection region itself
+		/// runs away — above the cutoff for a heat-adding source, below it for a heat-removing one.
+		/// Pass NaN for no limit.
+		/// </summary>
+		public void SetHeatSource(int injectWorldIdx, int thermostatWorldIdx, float energyPerGameTick,
+															float targetTempK, bool runWhileBelowTarget, string source, int ttlSimTicks,
+															float injectCutoffTempK = float.NaN, float advectionRate = 0f)
+		{
+			if (injectWorldIdx < 0 || injectWorldIdx >= State.WorldCellCount) return;
+			if (thermostatWorldIdx < 0 || thermostatWorldIdx >= State.WorldCellCount) return;
+
+			heatSources[injectWorldIdx] = new HeatSource(
+					thermostatWorldIdx, energyPerGameTick, targetTempK, runWhileBelowTarget,
+					injectCutoffTempK, source, SimulationTick + ttlSimTicks, advectionRate);
+		}
+
+		/// <summary>
+		/// Resolves a world cell to the region that encloses it. A cell split into its own dynamic
+		/// region reports that region's parent, so a thermostat sitting on an appliance's own tile
+		/// senses the surrounding space rather than the appliance's output.
+		/// </summary>
+		private int ResolveEnclosingRegion(int worldIdx)
+		{
+			int regIdx = State.GridLookups.WorldToRegionIndex[worldIdx];
+			if (regIdx < State.DynamicRegionPoolStart || regIdx >= State.SentinelRegionIndex)
+				return regIdx;
+
+			int parent = State.DynamicRegions.Parent[regIdx - State.DynamicRegionPoolStart];
+			return parent >= 0 ? parent : regIdx;
+		}
+
+		/// <summary>Stop a continuous heat source immediately rather than waiting for it to lapse.</summary>
+		public void ClearHeatSource(int injectWorldIdx) => heatSources.Remove(injectWorldIdx);
+
+		/// <summary>
+		/// Evaluates every registered thermostat and injects this tick's share of rated energy.
+		/// Must run after RegionGraphMutator.ProcessQueue() and before any job is scheduled.
+		/// </summary>
+		private void ApplyHeatSources(int elapsedTicks)
+		{
+			if (heatSources.Count == 0) return;
+
+			var injector = HeatInjector;
+			var worldToRegion = State.GridLookups.WorldToRegionIndex;
+			int tempLen = State.RegionPhysicsBuffer.TemperatureK.Length;
+
+			foreach (var kvp in heatSources)
+			{
+				HeatSource src = kvp.Value;
+
+				if (SimulationTick >= src.ExpirySimTick)
+				{
+					expiredHeatSources.Add(kvp.Key);
+					continue;
+				}
+
+				if (injector == null) continue;
+
+				int senseReg = ResolveEnclosingRegion(src.ThermostatWorldIdx);
+				if (senseReg < 0 || senseReg >= tempLen || senseReg == State.SentinelRegionIndex) continue;
+
+				float senseTempK = State.RegionPhysicsBuffer.TemperatureK[senseReg];
+				bool calling = src.RunWhileBelowTarget
+						? senseTempK < src.TargetTempK
+						: senseTempK > src.TargetTempK;
+				if (!calling) continue;
+
+				int injectReg = worldToRegion[kvp.Key];
+				if (injectReg < 0 || injectReg >= tempLen) continue;
+
+				// Over-temperature trip on the element itself, in whichever direction it is driving.
+				if (!float.IsNaN(src.InjectCutoffTempK))
+				{
+					float injectTempK = State.RegionPhysicsBuffer.TemperatureK[injectReg];
+					bool tripped = src.EnergyPerGameTick > 0f
+							? injectTempK >= src.InjectCutoffTempK
+							: injectTempK <= src.InjectCutoffTempK;
+					if (tripped) continue;
+				}
+
+				injector(injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source);
+			}
+
+			for (int i = 0; i < expiredHeatSources.Count; i++)
+				heatSources.Remove(expiredHeatSources[i]);
+			expiredHeatSources.Clear();
+		}
+
+		/// <summary>
+		/// Writes per-face pump rates for heat sources that request advection. Propagates the rate
+		/// to every dynamic region that shares the same parent (room) as the heat source, so the
+		/// entire bloom chain — not just the appliance's own cell — carries the forced airflow.
+		///
+		/// HeatSource.AdvectionRate is a TOTAL airflow for the appliance; it is divided between a
+		/// region's gas-permeable faces here, so the caller's figure means what it says regardless
+		/// of how many faces a given cell happens to have.
+		///
+		/// Must run on the main thread after ProcessQueue() (so dynamic regions and faces exist)
+		/// and before PrecomputeFacePhysics (so the pump rate feeds into LimitedVel and
+		/// MaxSafeAdvection).
+		/// </summary>
+		private void ApplyHeatSourceAdvection()
+		{
+			// Clear all dynamic face pump rates — they persist across ticks and must be
+			// zeroed before re-applying, so faces revert when a source turns off.
+			int totalDynFaces = State.DynamicFaces.ActivePumpRate.Length;
+			for (int i = 0; i < totalDynFaces; i++)
+				State.DynamicFaces.ActivePumpRate[i] = 0f;
+
+			if (heatSources.Count == 0) return;
+
+			var worldToRegion = State.GridLookups.WorldToRegionIndex;
+			int poolStart = State.DynamicRegionPoolStart;
+			int sentinelIdx = State.SentinelRegionIndex;
+
+			// Pass 1: Build a map of parent region → advection rate from active heat sources.
+			parentAdvectionRates.Clear();
+
+			foreach (var kvp in heatSources)
+			{
+				HeatSource src = kvp.Value;
+				if (src.AdvectionRate <= 0f) continue;
+
+				int regIdx = worldToRegion[kvp.Key];
+				if (regIdx < poolStart || regIdx >= sentinelIdx) continue;
+
+				int slot = regIdx - poolStart;
+				int parentReg = State.DynamicRegions.Parent[slot];
+				if (parentReg < 0) continue;
+
+				// If multiple heat sources share a room, take the highest rate.
+				if (!parentAdvectionRates.TryGetValue(parentReg, out float existing)
+					|| src.AdvectionRate > existing)
+				{
+					parentAdvectionRates[parentReg] = src.AdvectionRate;
+				}
+			}
+
+			// Pass 2: Walk all active dynamic regions and write the rate every tick, zero included.
+			// Skipping regions with no active source would leave the previous tick's rate in place,
+			// so a heater that switched off would keep stirring its cell for as long as the split
+			// lived. Cannot early-out on an empty map for the same reason.
+			for (int slot = 0; slot < AtmosphereGrid.MaxDynRegions; slot++)
+			{
+				int parentReg = State.DynamicRegions.Parent[slot];
+				if (parentReg < 0) continue;
+
+				parentAdvectionRates.TryGetValue(parentReg, out float advectionRate);
+
+				int faceStart = State.DynamicRegions.FaceStart[slot];
+				int faceCount = State.DynamicRegions.FaceCount[slot];
+
+				// Only gas-permeable faces circulate anything — nothing moves through a wall face
+				// with perm=0, and the diffusion job would produce zero flux anyway. Count them
+				// first so the rate can be split between them: an appliance moves a fixed total
+				// volume of air, not that volume once per face. Writing the full rate to each face
+				// (as this used to) silently multiplied the requested airflow by the face count,
+				// which for an open interior cell is four.
+				int permeableFaces = 0;
+				for (int i = faceStart; i < faceStart + faceCount; i++)
+				{
+					if (State.DynamicFaces.GasPermeability[i] > 0f) permeableFaces++;
+				}
+
+				if (permeableFaces == 0) continue;
+				float perFaceRate = advectionRate / permeableFaces;
+
+				for (int i = faceStart; i < faceStart + faceCount; i++)
+				{
+					if (State.DynamicFaces.GasPermeability[i] > 0f)
+					{
+						State.DynamicFaces.ActivePumpRate[i] = perFaceRate;
+					}
+				}
+			}
+		}
+
 		public JobHandle DoSyncAmbientToGrid(JobHandle dependency = default) => Maintenance.DoSyncAmbientToGrid(dependency);
 		public JobHandle DoAggregateRoomData(JobHandle dependency = default) => Maintenance.DoAggregateRoomData(dependency);
 
