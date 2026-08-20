@@ -108,6 +108,10 @@ namespace SolarWeb.Pneuma.Simulation
           newGrid.TopologyBuffer.CellTopConductivity[i] = config.CellTopConductivity[i];
           newGrid.TopologyBuffer.CellBottomPermeability[i] = config.CellBottomPermeability[i];
           newGrid.TopologyBuffer.CellBottomConductivity[i] = config.CellBottomConductivity[i];
+          if (config.CellTopRadiativeConductivity != null)
+            newGrid.TopologyBuffer.CellTopRadiativeConductivity[i] = config.CellTopRadiativeConductivity[i];
+          if (config.CellBottomRadiativeConductivity != null)
+            newGrid.TopologyBuffer.CellBottomRadiativeConductivity[i] = config.CellBottomRadiativeConductivity[i];
         }
       }
 
@@ -171,6 +175,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionFaceBuffer.FaceGasPermeability[f] = link.TotalPermeability;
         newGrid.RegionFaceBuffer.FaceMaxPressureDeltaKpa[f] = link.MaxPressureDeltaKpa;
         newGrid.RegionFaceBuffer.FaceThermalConductivity[f] = link.TotalConductance;
+        newGrid.RegionFaceBuffer.FaceRadiativeConductivity[f] = link.TotalRadiativeConductance;
         newGrid.RegionFaceBuffer.FaceSurfaceArea[f] = link.TotalSurfaceArea;
         newGrid.RegionFaceBuffer.FaceDirection[f] = link.Direction;
         newGrid.RegionFaceBuffer.FacePressureOffsetKpa[f] = 0f;
@@ -309,6 +314,8 @@ namespace SolarWeb.Pneuma.Simulation
           CellTopConductivity = newGrid.TopologyBuffer.CellTopConductivity,
           CellBottomPermeability = newGrid.TopologyBuffer.CellBottomPermeability,
           CellBottomConductivity = newGrid.TopologyBuffer.CellBottomConductivity,
+          CellTopRadiativeConductivity = newGrid.TopologyBuffer.CellTopRadiativeConductivity,
+          CellBottomRadiativeConductivity = newGrid.TopologyBuffer.CellBottomRadiativeConductivity,
 
           WorldToRegionIndex = newGrid.GridLookups.WorldToRegionIndex,
           SimToWorldIndex = newGrid.GridLookups.SimToWorldIndex,
@@ -325,8 +332,13 @@ namespace SolarWeb.Pneuma.Simulation
           MapWidth = newGrid.MapWidth,
           MapHeight = newGrid.MapHeight,
           SentinelRegionIndex = newGrid.SentinelRegionIndex,
+          // A freshly built grid has no live dynamic regions (AbsorbAll runs before the rebuild),
+          // so nothing is skipped here — the field just has to be correct if that ever changes.
+          DynamicRegionPoolStart = newGrid.DynamicRegionPoolStart,
           FaceGasPermeability = newGrid.RegionFaceBuffer.FaceGasPermeability,
           FaceThermalConductivity = newGrid.RegionFaceBuffer.FaceThermalConductivity,
+          FaceRadiativeConductivity = newGrid.RegionFaceBuffer.FaceRadiativeConductivity,
+          FaceSurfaceArea = newGrid.RegionFaceBuffer.FaceSurfaceArea,
           FaceMaxPressureDeltaKpa = newGrid.RegionFaceBuffer.FaceMaxPressureDeltaKpa,
           MinCollisionDiameter = newGrid.RegionFaceBuffer.MinCollisionDiameter,
           MaxCollisionDiameter = newGrid.RegionFaceBuffer.MaxCollisionDiameter,
@@ -366,12 +378,21 @@ namespace SolarWeb.Pneuma.Simulation
           FaceLink link = config.CellFaces[f];
           newGrid.GridLookups.CellFaceCellA[f] = link.CellA;
           newGrid.GridLookups.CellFaceCellB[f] = link.CellB;
+          // Never copied before, so CellFaceType read 0 (=Wall) for every face. FaceScanner gives
+          // each simulated cell a roof face (type 1) and a floor face (type 2) straight to the
+          // sentinel, and with type 0 those were routed into ComputeCellFaceMetrics' horizontal
+          // link walk, whose (0,±1,0) direction steps nowhere in the XZ plane — the walk instantly
+          // re-read the cell's own isSimulated flag and reported a wide-open face to vacuum.
+          newGrid.GridLookups.CellFaceType[f] = link.FaceType;
           newGrid.GridLookups.CellFacePermeability[f] = link.Props.FaceGasPermeability;
           newGrid.GridLookups.CellFaceConductivity[f] = link.Props.ThermalConductivity;
           newGrid.GridLookups.CellFaceSurfaceArea[f] = link.SurfaceArea;
           newGrid.GridLookups.CellFaceMinCollisionDiameter[f] = link.MinCollisionDiameter;
           newGrid.GridLookups.CellFaceMaxCollisionDiameter[f] = link.MaxCollisionDiameter;
-          newGrid.GridLookups.CellFaceDirection[f] = link.FlowDirection;
+          // link.Direction is the int3 step from CellA toward CellB. This used to assign
+          // link.FlowDirection — an sbyte pump-orientation flag that implicitly widened to int3(0,0,0),
+          // silently giving every cell face a zero direction.
+          newGrid.GridLookups.CellFaceDirection[f] = link.Direction;
         }
 
         // Build per-cell face adjacency.
@@ -768,10 +789,11 @@ namespace SolarWeb.Pneuma.Simulation
       }
     }
 
-    public static void UpdateRegionFaceProperties(AtmosphereGrid grid, int faceIdx, float permeability, float thermalConductivity, float minColDia, float maxColDia, sbyte flowDir, float pumpRate, float maxPumpPressureKpa = 0f, float regulatorKpa = -1f)
+    public static void UpdateRegionFaceProperties(AtmosphereGrid grid, int faceIdx, float permeability, float thermalConductivity, float minColDia, float maxColDia, sbyte flowDir, float pumpRate, float maxPumpPressureKpa = 0f, float regulatorKpa = -1f, float radiativeConductivity = 0f)
     {
       grid.RegionFaceBuffer.FaceGasPermeability[faceIdx] = permeability;
       grid.RegionFaceBuffer.FaceThermalConductivity[faceIdx] = thermalConductivity;
+      grid.RegionFaceBuffer.FaceRadiativeConductivity[faceIdx] = radiativeConductivity;
       grid.RegionFaceBuffer.MinCollisionDiameter[faceIdx] = minColDia;
       grid.RegionFaceBuffer.MaxCollisionDiameter[faceIdx] = maxColDia;
       grid.RegionFaceBuffer.FaceFlowDirection[faceIdx] = flowDir;

@@ -7,6 +7,7 @@ namespace SolarWeb.Pneuma.Data
 		public byte FaceType;
 		public float TotalPermeability;
 		public float TotalConductance;
+		public float TotalRadiativeConductance;
 		public float TotalSurfaceArea;
 
 		public float MinCollisionDiameter = 0f;

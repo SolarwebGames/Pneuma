@@ -37,7 +37,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       // Calculate gas capacity
       float moles = TotalUMoles[rIdx] / 1_000_000f;
       float vacuumCap = (RegionVolumes[rIdx] / 2.5f) * 30f;
-      float gasCap = (MixtureMolarCp[rIdx] * moles + vacuumCap)
+      float structCap = EnclosingThermalCapacity[rIdx] + InternalMassThermalCapacity[rIdx];
+      float floorCap = math.max(vacuumCap, structCap);
+      float gasCap = (MixtureMolarCp[rIdx] * moles + floorCap)
                       * AtmosphereCalc.GetTemperatureCapacityFactor(TemperatureK[rIdx]);
 
       if (gasCap <= 1e-6f) return;

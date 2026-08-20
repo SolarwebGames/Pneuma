@@ -25,6 +25,14 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> CellBottomPermeability;
     public NativeArray<float> CellBottomConductivity;
 
+    /// <summary>
+    /// Per-cell radiative emissivity of the roof and floor surfaces, aggregated into
+    /// FaceRadiativeConductivity for the roof/floor faces to the environment. Without these a
+    /// room can only shed heat by conduction and never radiates to the sky or to space.
+    /// </summary>
+    public NativeArray<float> CellTopRadiativeConductivity;
+    public NativeArray<float> CellBottomRadiativeConductivity;
+
     public NativeArray<int> FaceLinkOffsets;
     public NativeArray<int> FaceLinkCounts;
     public NativeArray<int> FaceLinkWorldStart;
@@ -49,6 +57,8 @@ namespace SolarWeb.Pneuma.Grid
       CellTopConductivity.Resize(worldCellCount);
       CellBottomPermeability.Resize(worldCellCount);
       CellBottomConductivity.Resize(worldCellCount);
+      CellTopRadiativeConductivity.Resize(worldCellCount);
+      CellBottomRadiativeConductivity.Resize(worldCellCount);
 
       FaceLinkOffsets.Resize(faceStride);
       FaceLinkCounts.Resize(faceStride);
@@ -75,6 +85,8 @@ namespace SolarWeb.Pneuma.Grid
       CellTopConductivity.SafeDispose();
       CellBottomPermeability.SafeDispose();
       CellBottomConductivity.SafeDispose();
+      CellTopRadiativeConductivity.SafeDispose();
+      CellBottomRadiativeConductivity.SafeDispose();
 
       FaceLinkOffsets.SafeDispose();
       FaceLinkCounts.SafeDispose();

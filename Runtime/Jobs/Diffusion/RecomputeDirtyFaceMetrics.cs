@@ -37,6 +37,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> CellTopConductivity;
     [ReadOnly] public NativeArray<float> CellBottomPermeability;
     [ReadOnly] public NativeArray<float> CellBottomConductivity;
+    [ReadOnly] public NativeArray<float> CellTopRadiativeConductivity;
+    [ReadOnly] public NativeArray<float> CellBottomRadiativeConductivity;
 
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
     [ReadOnly] public NativeArray<int> SimToWorldIndex;
@@ -54,9 +56,18 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public int MapHeight;
     public int SentinelRegionIndex;
 
+    /// <summary>
+    /// First region index in the dynamic pool. Cells at or above it have split out of their static
+    /// region and carry their own roof/floor faces, so they must not be counted here as well.
+    /// </summary>
+    public int DynamicRegionPoolStart;
+
     // RegionFaceBuffer write targets — each Execute touches a unique faceIdx
     [NativeDisableParallelForRestriction] public NativeArray<float> FaceGasPermeability;
     [NativeDisableParallelForRestriction] public NativeArray<float> FaceThermalConductivity;
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceRadiativeConductivity;
+    // Written for roof/floor faces only; horizontal faces keep the area assigned at build time.
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceSurfaceArea;
     [NativeDisableParallelForRestriction] public NativeArray<float> FaceMaxPressureDeltaKpa;
     [NativeDisableParallelForRestriction] public NativeArray<float> MinCollisionDiameter;
     [NativeDisableParallelForRestriction] public NativeArray<float> MaxCollisionDiameter;
@@ -75,26 +86,54 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         float totalP = 0f;
         float totalK = 0f;
+        float totalRad = 0f;
+        int counted = 0;
 
         for (int p = 0; p < pairCount; p++)
         {
           int simA = RegionFaceToCellSimA[pairOffset + p];
           int worldIdx = SimToWorldIndex[simA];
 
+          // A cell that has split into a dynamic region owns its roof and floor coupling directly
+          // (RegionGraphMutator.BuildFacesForDynamicRegion). Counting it in the parent's aggregate
+          // too would conduct and radiate through the same roof tile twice. RegionGraphMutator
+          // re-dirties these faces on both split and merge, so the totals track the live membership.
+          if (WorldToRegionIndex[worldIdx] >= DynamicRegionPoolStart)
+            continue;
+
+          counted++;
+
           if (fType == 1)
           {
             totalP += CellTopPermeability[worldIdx];
             totalK += CellTopConductivity[worldIdx];
+            totalRad += CellTopRadiativeConductivity[worldIdx];
           }
           else
           {
             totalP += CellBottomPermeability[worldIdx];
             totalK += CellBottomConductivity[worldIdx];
+            totalRad += CellBottomRadiativeConductivity[worldIdx];
           }
         }
 
         FaceGasPermeability[faceIdx] = totalP;
         FaceThermalConductivity[faceIdx] = totalK;
+        // Was hardcoded to 0, which silently disabled radiative loss through every roof and floor
+        // face and left ComputeFaceRadiativeFlux short-circuiting on epsilon <= 0 for the whole map.
+        //
+        // Averaged, not summed, unlike permeability and conductance: those are extensive (parallel
+        // paths add), but emissivity is intensive and ComputeFaceRadiativeFlux already multiplies
+        // by the face's total surface area. Summing would count the area twice.
+        //
+        // Divided by `counted`, not pairCount, so skipped (dynamic) cells do not drag the mean down.
+        FaceRadiativeConductivity[faceIdx] = counted > 0 ? totalRad / counted : 0f;
+        // ComputeFaceRadiativeFlux scales Stefan-Boltzmann by this area, so it has to shrink with
+        // the cell list or the parent keeps radiating over a roof tile it no longer owns — the mean
+        // emissivity alone would not shed it. FaceScanner gives every roof/floor cell face an area
+        // of exactly 1, and FaceAggregator sums them, so one unit per counted cell reproduces the
+        // build-time total when nothing is split out.
+        FaceSurfaceArea[faceIdx] = counted;
         FaceMaxPressureDeltaKpa[faceIdx] = float.MaxValue;
         MinCollisionDiameter[faceIdx] = 0f;
         MaxCollisionDiameter[faceIdx] = float.MaxValue;
@@ -197,6 +236,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       FaceGasPermeability[faceIdx] = totalGasConductance;
       FaceThermalConductivity[faceIdx] = totalThermalConductance;
+      // Deliberately not written. The link walk carries no emissivity data for horizontal faces,
+      // so the value assigned at build time stands. This used to hard-zero, which would have
+      // wiped a radiator's emissivity the moment such a face had any links — harmless only
+      // because the linkCount == 0 early-out above happened to fire first for those faces.
       FaceMaxPressureDeltaKpa[faceIdx] = minMaxPressure;
       MinCollisionDiameter[faceIdx] = minColDia;
       MaxCollisionDiameter[faceIdx] = maxColDia;

@@ -20,6 +20,7 @@ namespace SolarWeb.Pneuma.Grid
 
     public NativeArray<float> FaceGasPermeability;
     public NativeArray<float> FaceThermalConductivity;
+    public NativeArray<float> FaceRadiativeConductivity;
     public NativeArray<float> FaceSurfaceArea;
     public NativeArray<float> FaceLimitedVel;
     public NativeArray<float> FaceMaxSafeAdvection;
@@ -41,6 +42,7 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> FaceGasFlux;
     public NativeArray<float> FaceTotalGasFlux;
     public NativeArray<float> FaceThermalFlux;
+    public NativeArray<float> FaceRadiativeFlux;
     public NativeArray<float> EnclosingFaceThermalFlux; // J per tick, struct-to-struct across face
 
     /// <summary>
@@ -71,6 +73,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceType.Resize(faceStride);
       FaceGasPermeability.Resize(faceStride);
       FaceThermalConductivity.Resize(faceStride);
+      FaceRadiativeConductivity.Resize(faceStride);
       FaceSurfaceArea.Resize(faceStride);
 
       MinCollisionDiameter.Resize(faceStride);
@@ -90,6 +93,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceGasFlux.Resize(faceStride * gasCount);
       FaceTotalGasFlux.Resize(faceStride);
       FaceThermalFlux.Resize(faceStride);
+      FaceRadiativeFlux.Resize(faceStride);
       EnclosingFaceThermalFlux.Resize(faceStride);
 
       RegionFaceOffsets.Resize(regionStride);
@@ -110,6 +114,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceType.SafeDispose();
       FaceGasPermeability.SafeDispose();
       FaceThermalConductivity.SafeDispose();
+      FaceRadiativeConductivity.SafeDispose();
       FaceSurfaceArea.SafeDispose();
       MinCollisionDiameter.SafeDispose();
       MaxCollisionDiameter.SafeDispose();
@@ -128,6 +133,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceGasFlux.SafeDispose();
       FaceTotalGasFlux.SafeDispose();
       FaceThermalFlux.SafeDispose();
+      FaceRadiativeFlux.SafeDispose();
       EnclosingFaceThermalFlux.SafeDispose();
       RegionFaceOffsets.SafeDispose();
       RegionFaceCounts.SafeDispose();
