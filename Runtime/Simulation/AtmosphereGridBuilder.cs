@@ -1,6 +1,7 @@
 using SolarWeb.Pneuma.Data;
 using SolarWeb.Pneuma.Gas;
 using SolarWeb.Pneuma.Grid;
+using System;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Jobs;
@@ -279,8 +280,17 @@ namespace SolarWeb.Pneuma.Simulation
       // between initialization and dynamic updates.
       if (config.RegionFaces.Count > 0)
       {
-        NativeArray<int> allFaces = new NativeArray<int>(config.RegionFaces.Count, Allocator.TempJob);
-        for (int i = 0; i < config.RegionFaces.Count; i++) allFaces[i] = i;
+        // RecomputeDirtyFaceMetrics is Burst-compiled with no bounds checking in release
+        // builds, so a single malformed face (out-of-range cell-pair or link index — seen
+        // intermittently after wall/door topology changes) reads past a NativeArray and
+        // hard-crashes the process with no managed stack. Validate every face's index math
+        // on the main thread first; any face that would read out of bounds is logged with
+        // full context and excluded from the job so it keeps its coarse aggregated metrics
+        // instead of taking down the game.
+        var safeFaces = BuildSafeFaceList(newGrid, config);
+
+        NativeArray<int> allFaces = new NativeArray<int>(safeFaces.Count, Allocator.TempJob);
+        for (int i = 0; i < safeFaces.Count; i++) allFaces[i] = safeFaces[i];
 
         new SolarWeb.Pneuma.Jobs.Diffusion.RecomputeDirtyFaceMetrics
         {
@@ -403,9 +413,118 @@ namespace SolarWeb.Pneuma.Simulation
       return newGrid;
     }
 
+    public static Action<string>? DiagnosticLog;
+
+    /// <summary>
+    /// Mirrors every NativeArray index <see cref="Jobs.Diffusion.RecomputeDirtyFaceMetrics"/>
+    /// will compute for a face, and returns only the faces whose reads are all in bounds.
+    /// Out-of-range faces are logged (via <see cref="DiagnosticLog"/>) with the exact array,
+    /// index and length that failed, then excluded — converting what would be a silent native
+    /// Burst crash into an actionable log line plus a surviving simulation. Kept cheap enough
+    /// (a few hundred faces, a handful of links each) to run on every rebuild.
+    /// </summary>
+    private static List<int> BuildSafeFaceList(AtmosphereGrid grid, SimulationConfig config)
+    {
+      int faceCount = config.RegionFaces.Count;
+      var safe = new List<int>(faceCount);
+
+      int pairLen = grid.RegionFaceBuffer.RegionFaceToCellSimA.Length;
+      int simToWorldLen = grid.GridLookups.SimToWorldIndex.Length;
+      int worldLen = grid.WorldCellCount;
+      int linkStartLen = grid.TopologyBuffer.FaceLinkWorldStart.Length;
+      int faceStride = grid.RegionFaceBuffer.FaceStride;
+
+      int excluded = 0;
+      for (int f = 0; f < faceCount; f++)
+      {
+        string? reason = null;
+
+        if (f < 0 || f >= faceStride)
+        {
+          reason = $"faceIdx out of FaceType/link range (faceStride={faceStride})";
+        }
+        else
+        {
+          byte fType = grid.RegionFaceBuffer.FaceType[f];
+
+          if (fType == 1 || fType == 2)
+          {
+            int pairOffset = grid.RegionFaceBuffer.RegionFaceToCellOffsets[f];
+            int pairCount = grid.RegionFaceBuffer.RegionFaceToCellCounts[f];
+            for (int p = 0; p < pairCount && reason == null; p++)
+            {
+              int pairIdx = pairOffset + p;
+              if (pairIdx < 0 || pairIdx >= pairLen)
+              {
+                reason = $"top/bottom pair index {pairIdx} outside RegionFaceToCellSimA (len={pairLen}); pairOffset={pairOffset} pairCount={pairCount}";
+                break;
+              }
+              int simA = grid.RegionFaceBuffer.RegionFaceToCellSimA[pairIdx];
+              if (simA < 0 || simA >= simToWorldLen)
+              {
+                reason = $"simA {simA} outside SimToWorldIndex (len={simToWorldLen})";
+                break;
+              }
+              int worldIdx = grid.GridLookups.SimToWorldIndex[simA];
+              if (worldIdx < 0 || worldIdx >= worldLen)
+              {
+                reason = $"worldIdx {worldIdx} (from simA {simA}) outside world cells (len={worldLen})";
+                break;
+              }
+            }
+          }
+          else
+          {
+            int linkOffset = grid.TopologyBuffer.FaceLinkOffsets[f];
+            int linkCount = grid.TopologyBuffer.FaceLinkCounts[f];
+            for (int l = 0; l < linkCount && reason == null; l++)
+            {
+              int linkIdx = linkOffset + l;
+              if (linkIdx < 0 || linkIdx >= linkStartLen)
+              {
+                reason = $"link index {linkIdx} outside FaceLinkWorldStart (len={linkStartLen}); linkOffset={linkOffset} linkCount={linkCount}";
+                break;
+              }
+              int startWorldIdx = grid.TopologyBuffer.FaceLinkWorldStart[linkIdx];
+              if (startWorldIdx < 0 || startWorldIdx >= worldLen)
+              {
+                reason = $"link start world {startWorldIdx} outside world cells (len={worldLen})";
+                break;
+              }
+            }
+          }
+        }
+
+        if (reason == null)
+        {
+          safe.Add(f);
+        }
+        else
+        {
+          excluded++;
+          int rA = (f < faceStride) ? grid.RegionFaceBuffer.FaceRegionA[f] : -1;
+          int rB = (f < faceStride) ? grid.RegionFaceBuffer.FaceRegionB[f] : -1;
+          byte ft = (f < faceStride) ? grid.RegionFaceBuffer.FaceType[f] : (byte)255;
+          DiagnosticLog?.Invoke(
+            $"[Pneuma] EXCLUDED malformed region face f={f} type={ft} regionA={rA} regionB={rB}: {reason}");
+        }
+      }
+
+      if (excluded > 0)
+        DiagnosticLog?.Invoke($"[Pneuma] RebuildSimulation excluded {excluded}/{faceCount} malformed face(s) from RecomputeDirtyFaceMetrics to prevent a native crash. See lines above for indices.");
+
+      return safe;
+    }
+
     private static void ApplySavedState(AtmosphereGrid newGrid, SimulationConfig config, List<CellState>? savedStates, GridStateSnapshot? snapshot = null)
     {
       bool[] cellReceivedState = new bool[newGrid.WorldCellCount];
+
+      // Per-region "this region's contents are authoritative" flag. Needed because the ambient
+      // refill at the bottom of this method cannot otherwise tell a brand-new region apart from
+      // one that legitimately holds a hard vacuum — both have TotalUMoles == 0 — and would
+      // manufacture a full atmosphere inside a deliberately evacuated room.
+      bool[] regionReceivedState = new bool[newGrid.RegionStride];
 
       if (savedStates != null)
       {
@@ -429,6 +548,7 @@ namespace SolarWeb.Pneuma.Simulation
           {
             if (saved.MinX == minX && saved.MinZ == minZ && saved.MaxX == maxX && saved.MaxZ == maxZ)
             {
+              regionReceivedState[i] = true;
               newGrid.RegionStates.IsBurning[i] = saved.IsBurning;
               newGrid.RegionStates.BurnIntensity[i] = saved.BurnIntensity;
               newGrid.RegionPhysicsBuffer.TemperatureK[i] = saved.TemperatureK;
@@ -456,7 +576,7 @@ namespace SolarWeb.Pneuma.Simulation
       }
 
       if (snapshot != null)
-        TransferStateFromSnapshot(newGrid, snapshot);
+        TransferStateFromSnapshot(newGrid, snapshot, regionReceivedState);
 
       for (int wIdx = 0; wIdx < newGrid.WorldCellCount; wIdx++)
       {
@@ -464,7 +584,24 @@ namespace SolarWeb.Pneuma.Simulation
 
         int regIdx = newGrid.GridLookups.WorldToRegionIndex[wIdx];
         if (regIdx < 0 || regIdx == newGrid.SentinelRegionIndex) continue;
+
+        // A region that carried cells over from the previous grid is authoritative — including
+        // when what it authoritatively holds is a hard vacuum. Only genuinely new regions get
+        // ambient air. Testing TotalUMoles alone (as this used to) repressurized every evacuated
+        // room on a planet map at each topology rebuild.
+        if (regionReceivedState[regIdx]) continue;
         if (newGrid.RegionGasComposition.TotalUMoles[regIdx] > 0) continue;
+
+        if (newGrid.AmbientEnvironment.TotalPressureKpa < 0.01f)
+        {
+          if (snapshot != null) DiagnosticLog?.Invoke($"[AtmosphereGridBuilder] Skipped ambient fill for region {regIdx} at cell {wIdx} because AmbientEnvironment.TotalPressureKpa is < 0.01.");
+          continue;
+        }
+
+        if (snapshot != null)
+        {
+          DiagnosticLog?.Invoke($"[AtmosphereGridBuilder] WARNING: Region {regIdx} (Cell {wIdx}) had 0 moles after snapshot restoration. Refilling from ambient environment (TotalPressureKpa: {newGrid.AmbientEnvironment.TotalPressureKpa}).");
+        }
 
         float regionVolume = newGrid.RegionPhysicsBuffer.RegionVolumes[regIdx];
         float initialTemp = newGrid.RegionPhysicsBuffer.TemperatureK[regIdx];
@@ -552,7 +689,12 @@ namespace SolarWeb.Pneuma.Simulation
     /// RoomCurrentTemperatureK is also initialized so the first CalculateRoomTemperatureDeltas
     /// tick sees a correct (near-zero) delta rather than a spurious spike from a zero baseline.
     /// </summary>
-    private static void TransferStateFromSnapshot(AtmosphereGrid newGrid, GridStateSnapshot snap)
+    /// <param name="regionReceivedState">
+    /// Set to true for every new region that received at least one cell from the old grid. This is
+    /// the caller's signal that the region's contents are restored and authoritative, so it must
+    /// not be ambient-refilled even when those contents amount to zero moles.
+    /// </param>
+    private static void TransferStateFromSnapshot(AtmosphereGrid newGrid, GridStateSnapshot snap, bool[]? regionReceivedState = null)
     {
       int newRegionCount = newGrid.SimRegionCount;
       float[] weightedTemp = new float[newGrid.RegionStride];
@@ -606,6 +748,9 @@ namespace SolarWeb.Pneuma.Simulation
       for (int r = 0; r < newGrid.RegionStride; r++)
       {
         if (totalVol[r] <= 0f) continue;
+
+        // Received cells from the old grid, so its gas content — vacuum included — is real.
+        if (regionReceivedState != null && r < regionReceivedState.Length) regionReceivedState[r] = true;
 
         float t = weightedTemp[r] / totalVol[r];
         float et = weightedEnclosingTemp[r] / totalVol[r];

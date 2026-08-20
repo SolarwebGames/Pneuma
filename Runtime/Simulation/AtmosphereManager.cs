@@ -141,6 +141,25 @@ namespace SolarWeb.Pneuma.Simulation
 		{
 			if (DirtyFaceIndices.Length > 0)
 			{
+				// A topology rebuild assigns a new grid to State, but this list persists on the manager,
+				// so indices queued against the old grid can point past the new one's face arrays.
+				// RecomputeDirtyFaceMetrics is Burst-compiled without bounds checking, where that is a
+				// silent memory stomp rather than an exception — drop anything out of range first. An
+				// in-range index that now names a different face is harmless: the recompute is idempotent.
+				int faceStride = State.RegionFaceBuffer.FaceStride;
+				int kept = 0;
+				for (int i = 0; i < DirtyFaceIndices.Length; i++)
+				{
+					int f = DirtyFaceIndices[i];
+					if (f >= 0 && f < faceStride) DirtyFaceIndices[kept++] = f;
+				}
+				if (kept < DirtyFaceIndices.Length)
+					DirtyFaceIndices.Resize(kept, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+			}
+
+			if (DirtyFaceIndices.Length > 0)
+			{
+				Logging.TickCrashTracer.Mark(SimulationTick, "RecomputeDirtyFaceMetrics");
 				new Jobs.Diffusion.RecomputeDirtyFaceMetrics
 				{
 					DirtyFaceIndices = DirtyFaceIndices.AsArray(),
