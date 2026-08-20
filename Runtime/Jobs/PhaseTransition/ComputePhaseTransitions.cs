@@ -51,6 +51,14 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     private const float R_Constant = 8.314462618f;
     private const float Ln10 = 2.302585093f;
 
+    // Latent heat can only move the region temperature this far in one tick (30 K/s at
+    // 15 Hz). Mass transfer stays exact; only excess heat is discarded. Without this,
+    // regions with near-zero thermal capacity (cell-less pipe/holder virtual regions)
+    // diverge: continuous moist-air throughput condenses in the region, the liquid is
+    // exported with bulk flow before it can re-evaporate, and the retained latent heat
+    // ratchets the temperature to thousands of kelvin.
+    private const float MaxPhaseDeltaTPerTick = 2f;
+
     public void Execute(int index)
     {
       int simIdx = ActiveRegionIndices[index];
@@ -129,7 +137,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
 
       if (math.abs(netEnergyChangeJ) > 1e-6f)
       {
-        TemperatureK[simIdx] = tempK + (netEnergyChangeJ / totalThermalCapacity);
+        float deltaT = math.clamp(netEnergyChangeJ / totalThermalCapacity, -MaxPhaseDeltaTPerTick, MaxPhaseDeltaTPerTick);
+        TemperatureK[simIdx] = math.max(1f, tempK + deltaT);
       }
     }
   }

@@ -45,6 +45,12 @@ namespace SolarWeb.Pneuma.Jobs.UI
     public int MapWidth;
     public int MapHeight;
     public int SentinelRegionIndex;
+
+    /// <summary>
+    /// Volume (m^3) credited to the sentinel, matching what the flux jobs use so the arrows agree
+    /// with the simulation they are drawing.
+    /// </summary>
+    public float SentinelCellVolume;
     public int SentinelCellIndex;
     public float VisibilityThresholdUMol;
     public float MinPermeabilityThreshold;
@@ -163,8 +169,11 @@ namespace SolarWeb.Pneuma.Jobs.UI
         float3 normDir = math.normalize(new float3(direction.x, 0, direction.z));
         if (netFlux < 0) normDir = -normDir;
 
-        float volA = (regA == SentinelRegionIndex) ? 1e6f : RegionVolumes[regA];
-        float volB = (regB == SentinelRegionIndex) ? 1e6f : RegionVolumes[regB];
+        // Use the same volume the physics credits the sentinel with. The renderer previously
+        // assumed 1e6 m^3 while every flux equation assumed one 2.5 m^3 cell, so arrows on
+        // exterior faces were scaled against a number the simulation had never heard of.
+        float volA = (regA == SentinelRegionIndex) ? SentinelCellVolume : RegionVolumes[regA];
+        float volB = (regB == SentinelRegionIndex) ? SentinelCellVolume : RegionVolumes[regB];
 
         OutArrows.Add(new FlowArrowData
         {

@@ -230,6 +230,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					MapWidth = State.MapWidth,
 					MapHeight = State.MapHeight,
 					SentinelRegionIndex = State.SentinelRegionIndex,
+					SentinelCellVolume = Grid.AtmosphereGrid.DefaultCellVolume,
 					SentinelCellIndex = State.SentinelCellIndex,
 					VisibilityThresholdUMol = 5000f,
 					MinPermeabilityThreshold = 0.0001f
