@@ -428,6 +428,13 @@ namespace SolarWeb.Pneuma.Simulation
 		/// <summary>Queue a cell split into a dynamic region (called by TopologyMapper / breach handlers).</summary>
 		public void EnqueueSplit(int worldIdx) => RegionGraphMutator.EnqueueSplit(worldIdx);
 
+		/// <summary>
+		/// Merge every live dynamic region back into its parent. Must be called before the grid is
+		/// rebuilt or snapshotted for saving, since neither carries the dynamic pool — see
+		/// <see cref="RegionGraphMutator.AbsorbAll"/>.
+		/// </summary>
+		public void AbsorbAllDynamicRegions(bool discardPendingSplits = false)
+			=> RegionGraphMutator.AbsorbAll(discardPendingSplits);
 		public JobHandle DoSyncAmbientToGrid(JobHandle dependency = default) => Maintenance.DoSyncAmbientToGrid(dependency);
 		public JobHandle DoAggregateRoomData(JobHandle dependency = default) => Maintenance.DoAggregateRoomData(dependency);
 

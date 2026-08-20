@@ -10,6 +10,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<int> FaceRegionA;
     [ReadOnly] public NativeArray<int> FaceRegionB;
     [ReadOnly] public NativeArray<int> FaceSourceEdge;
+    [ReadOnly] public NativeArray<float> FaceGasPermeability;
 
     [ReadOnly] public NativeArray<float> PressureKpa;
 
@@ -41,10 +42,25 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       if (aIsDynamic == bIsDynamic) return;
 
+      // BuildFacesForDynamicRegion deliberately keeps faces that are gas-tight but thermally
+      // conductive, so a wall still conducts heat between the cells it separates. Gas cannot cross
+      // such a face, so a pressure front must not either — without this check a pressurised cell
+      // blooms straight through solid walls into the room beyond.
+      if (FaceGasPermeability[i] <= 0f) return;
+
       int dynReg = aIsDynamic ? regA : regB;
       int staticReg = aIsDynamic ? regB : regA;
 
       if (staticReg == SentinelRegionIndex) return;
+
+      // A dynamic face can reference a stale or unmapped static region after a topology
+      // rebuild that queued a breach-cell split (breach cells border vacuum / unmapped
+      // space, whose region resolves to -1). This job is Burst-compiled with no bounds
+      // checking in release, so PressureKpa[-1] — or any out-of-range index below — is a
+      // hard native crash rather than an exception. A face that references an invalid
+      // region simply can't bloom, so guard every unchecked index and skip such faces.
+      if (dynReg < 0 || dynReg >= PressureKpa.Length) return;
+      if (staticReg < 0 || staticReg >= PressureKpa.Length) return;
 
       float pDyn = PressureKpa[dynReg];
       float pStatic = PressureKpa[staticReg];
@@ -52,15 +68,16 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       if (pDyn > pStatic * BloomPressureRatio && (pDyn - pStatic) > BloomAbsoluteKpa)
       {
         int edgeIdx = FaceSourceEdge[i];
-        if (edgeIdx < 0) return;
+        if (edgeIdx < 0 || edgeIdx >= CellFaceCellA.Length) return;
 
         int simA = CellFaceCellA[edgeIdx];
         int simB = CellFaceCellB[edgeIdx];
 
         int dynSlot = dynReg - DynamicRegionPoolStart;
+        if (dynSlot < 0 || dynSlot >= DynRegionWorldIdx.Length) return;
         int dynWorldIdx = DynRegionWorldIdx[dynSlot];
 
-        if (dynWorldIdx < 0) return;
+        if (dynWorldIdx < 0 || dynWorldIdx >= WorldToSimIndex.Length) return;
 
         int dynSimIdx = WorldToSimIndex[dynWorldIdx];
 
@@ -68,6 +85,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         if (neighborSimIdx != SentinelCellIndex)
         {
+          if (neighborSimIdx < 0 || neighborSimIdx >= SimToWorldIndex.Length) return;
           int neighborWorldIdx = SimToWorldIndex[neighborSimIdx];
           SplitQueue.AddNoResize(neighborWorldIdx);
         }

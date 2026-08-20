@@ -15,7 +15,17 @@ namespace SolarWeb.Pneuma.Grid
     public NativeList<int> MergeQueue;
     public NativeList<int> PendingSplitWorldIndices;
 
-    public void Initialize(int maxDynRegions, int maxWorldCells)
+    // Per-region mass-balance scratch for ApplyDynamicAdvectiveThermal. Expansion cooling must be
+    // charged once against a region's NET outflow across all its dynamic faces, not per outbound
+    // face — a cell being flushed (gas in one side, out the other) is not decompressing. The job
+    // accumulates here in a first pass, then walks AdvTouchedRegions and zeroes what it used, so
+    // the cost stays proportional to the faces actually present rather than the region count.
+    public NativeArray<float> AdvArrivingUMoles;
+    public NativeArray<float> AdvDepartingUMoles;
+    public NativeArray<byte> AdvTouchedFlag;
+    public NativeList<int> AdvTouchedRegions;
+
+    public void Initialize(int maxDynRegions, int maxWorldCells, int regionStride)
     {
       Parent = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
       WorldIdx = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
@@ -27,6 +37,13 @@ namespace SolarWeb.Pneuma.Grid
       // Split requests are keyed by world cell index (from breach/bloom detection), so the true
       // worst case is one entry per world cell.
       PendingSplitWorldIndices = new NativeList<int>(maxWorldCells, Allocator.Persistent);
+
+      // Indexed by region index (static regions, the dynamic pool and the sentinel all share the
+      // region stride), so a dynamic face touching a static parent accumulates into the same space.
+      AdvArrivingUMoles = new NativeArray<float>(regionStride, Allocator.Persistent);
+      AdvDepartingUMoles = new NativeArray<float>(regionStride, Allocator.Persistent);
+      AdvTouchedFlag = new NativeArray<byte>(regionStride, Allocator.Persistent);
+      AdvTouchedRegions = new NativeList<int>(regionStride, Allocator.Persistent);
 
       for (int i = 0; i < maxDynRegions; i++)
       {
@@ -44,6 +61,11 @@ namespace SolarWeb.Pneuma.Grid
 
       if (MergeQueue.IsCreated) MergeQueue.Dispose();
       if (PendingSplitWorldIndices.IsCreated) PendingSplitWorldIndices.Dispose();
+
+      if (AdvArrivingUMoles.IsCreated) AdvArrivingUMoles.Dispose();
+      if (AdvDepartingUMoles.IsCreated) AdvDepartingUMoles.Dispose();
+      if (AdvTouchedFlag.IsCreated) AdvTouchedFlag.Dispose();
+      if (AdvTouchedRegions.IsCreated) AdvTouchedRegions.Dispose();
     }
   }
 }

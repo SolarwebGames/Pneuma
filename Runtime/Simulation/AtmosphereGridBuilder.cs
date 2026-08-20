@@ -667,7 +667,7 @@ namespace SolarWeb.Pneuma.Simulation
       grid.RegionPlantStates.Initialize(grid.RegionStride, config.PlantProfileCount);
 
       // Initialize high-level dynamic and event buffers
-      grid.DynamicRegions.Initialize(AtmosphereGrid.MaxDynRegions, grid.WorldCellCount);
+      grid.DynamicRegions.Initialize(AtmosphereGrid.MaxDynRegions, grid.WorldCellCount, grid.RegionStride);
       grid.DynamicFaces.Initialize(64, grid.GasCount);
       grid.Events.Initialize(grid.RegionStride, regionFaceCount);
 

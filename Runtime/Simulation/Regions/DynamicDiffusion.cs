@@ -41,6 +41,13 @@ namespace SolarWeb.Pneuma.Simulation
         FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
         S_Constants = manager.GasRegistry.GasData.S_Constants,
         PressureKpa = State.RegionGasComposition.PressureKpa,
+        // Required by the convective-mixing term, and by the sentinel-source refill limit, which
+        // reads the destination's InvVolConst. A dynamic region can absolutely border the
+        // outdoors — a hull breach is exactly how they get created — so unlike the regulator
+        // branch (never active here, RegulatorKpa is -1) this one must be bound.
+        RegionInvVolConst = State.RegionPhysicsBuffer.InvVolConst,
+        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         GasCollisionDiameters = manager.GasRegistry.GasData.CollisionDiameter,
         MinCollisionDiameter = State.DynamicFaces.MinCollisionDiameter.AsArray(),
         MaxCollisionDiameter = State.DynamicFaces.MaxCollisionDiameter.AsArray(),
@@ -63,6 +70,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceStride = dynFaceCount,
         FaceCount = dynFaceCount,
         TimeStep = timeStep,
+        SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
       };
 
       var handle = job.Schedule(State.GasCount, 1, dependency);
@@ -101,6 +109,7 @@ namespace SolarWeb.Pneuma.Simulation
         PreviousLiquidUMoles = State.LiquidComposition.PreviousuMoles,
         PendingGasDelta = State.RegionGasComposition.PendinguMolesDelta,
         PendingLiquidDelta = State.LiquidComposition.PendinguMolesDelta,
+        BoundaryFluxUMoles = State.RegionGasComposition.BoundaryFluxUMoles,
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
         FaceStride = dynFaceCount,
@@ -123,27 +132,64 @@ namespace SolarWeb.Pneuma.Simulation
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceThermalConductivity = State.DynamicFaces.ThermalConductivity.AsArray(),
+        FaceGasPermeability = State.DynamicFaces.GasPermeability.AsArray(),
+        FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
+        FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
+        FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
+        MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        TotalUMoles = State.RegionGasComposition.TotalUMoles,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
+        InternalMassThermalCapacity = State.RegionPhysicsBuffer.InternalMassThermalCapacity,
+        RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
         TimeStep = timeStep,
         SentinelRegionIndex = State.SentinelRegionIndex,
+        SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
         FaceThermalFlux = State.DynamicFaces.ThermalFlux.AsArray(),
       };
 
       var computeHandle = computeJob.Schedule(dynFaceCount, 32, dependency);
+
+      var computeRadJob = new ComputeFaceRadiativeFlux
+      {
+        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
+        FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
+        FaceRadiativeConductivity = State.DynamicFaces.RadiativeConductivity.AsArray(),
+        FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
+        MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        TotalUMoles = State.RegionGasComposition.TotalUMoles,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
+        InternalMassThermalCapacity = State.RegionPhysicsBuffer.InternalMassThermalCapacity,
+        RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+        TimeStep = timeStep,
+        SentinelRegionIndex = State.SentinelRegionIndex,
+        FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
+      };
+
+      var computeRadHandle = computeRadJob.Schedule(dynFaceCount, 32, dependency);
+      var combinedComputeHandle = JobHandle.CombineDependencies(computeHandle, computeRadHandle);
 
       var applyJob = new ApplyDynamicThermalFlux
       {
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceThermalFlux = State.DynamicFaces.ThermalFlux.AsArray(),
+        FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
+        InternalMassThermalCapacity = State.RegionPhysicsBuffer.InternalMassThermalCapacity,
+        RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
         FaceCount = dynFaceCount,
         SentinelRegionIndex = State.SentinelRegionIndex,
+        DynamicRegionPoolStart = State.DynamicRegionPoolStart,
       };
 
-      var applyHandle = applyJob.Schedule(computeHandle);
+      var applyHandle = applyJob.Schedule(combinedComputeHandle);
       return AtmosphereManager.CompleteIfNeeded(applyHandle);
     }
 
@@ -164,14 +210,22 @@ namespace SolarWeb.Pneuma.Simulation
         PressureKpa = State.RegionGasComposition.PressureKpa,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
+        InternalMassThermalCapacity = State.RegionPhysicsBuffer.InternalMassThermalCapacity,
 
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
         FaceMaxPumpPressureKpa = State.DynamicFaces.MaxPumpPressureKpa.AsArray(),
 
+        ArrivingUMoles = State.DynamicRegions.AdvArrivingUMoles,
+        DepartingUMoles = State.DynamicRegions.AdvDepartingUMoles,
+        TouchedFlag = State.DynamicRegions.AdvTouchedFlag,
+        TouchedRegions = State.DynamicRegions.AdvTouchedRegions,
+
         GasCount = State.GasCount,
         FaceCount = dynFaceCount,
         SentinelRegionIndex = State.SentinelRegionIndex,
+        DynamicRegionPoolStart = State.DynamicRegionPoolStart,
         TimeStep = timeStep
       };
 
@@ -187,6 +241,7 @@ namespace SolarWeb.Pneuma.Simulation
         PressureKpa = State.RegionGasComposition.PressureKpa,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
+        ActiveTicks = State.RegionStates.ActiveTicks,
         EquilibriumTicks = State.RegionStates.EquilibriumTicks,
         DynamicRegionPoolStart = State.DynamicRegionPoolStart,
         MaxDynRegions = AtmosphereGrid.MaxDynRegions,
@@ -209,11 +264,21 @@ namespace SolarWeb.Pneuma.Simulation
       int dynFaceCount = State.DynamicFaces.RegionA.Length;
       if (dynFaceCount == 0) return dependency;
 
+      // The bloom job (DetectDynamicRegionBloom) is Burst-compiled with no bounds checking
+      // in release. Several of its array reads are only lower-bound-checked, so a single
+      // malformed dynamic face (a stale edge or world index after topology churn) reads past
+      // a NativeArray and hard-crashes the process with no managed stack. Validate every
+      // index the job will compute here on the main thread first; any face that would read
+      // out of bounds is logged (naming the exact array + index) and tombstoned so it can't
+      // bloom — turning a silent native crash into an actionable log line and a live sim.
+      SanitizeBloomFaces(dynFaceCount);
+
       var job = new DetectDynamicRegionBloom
       {
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceSourceEdge = State.DynamicFaces.SourceEdge.AsArray(),
+        FaceGasPermeability = State.DynamicFaces.GasPermeability.AsArray(),
         PressureKpa = State.RegionGasComposition.PressureKpa,
         CellFaceCellA = State.GridLookups.CellFaceCellA,
         CellFaceCellB = State.GridLookups.CellFaceCellB,
@@ -230,6 +295,92 @@ namespace SolarWeb.Pneuma.Simulation
 
       var handle = job.Schedule(dynFaceCount, 32, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
+    }
+
+    /// <summary>
+    /// Mirrors every NativeArray index <see cref="DetectDynamicRegionBloom"/> can compute for
+    /// a face and tombstones (sets both regions to the sentinel, source edge to -1) any face
+    /// whose reads would go out of bounds, logging the exact array and index that failed so
+    /// the origin of the malformed face can be traced. Only structurally-invalid indices are
+    /// touched, so well-formed faces are unaffected.
+    /// </summary>
+    private void SanitizeBloomFaces(int dynFaceCount)
+    {
+      var regionA = State.DynamicFaces.RegionA;
+      var regionB = State.DynamicFaces.RegionB;
+      var sourceEdge = State.DynamicFaces.SourceEdge;
+
+      int pressureLen = State.RegionGasComposition.PressureKpa.Length;
+      int cellFaceLen = State.GridLookups.CellFaceCellA.Length;
+      int worldToSimLen = State.GridLookups.WorldToSimIndex.Length;
+      int simToWorldLen = State.GridLookups.SimToWorldIndex.Length;
+      int dynWorldIdxLen = State.DynamicRegions.WorldIdx.Length;
+      int poolStart = State.DynamicRegionPoolStart;
+      int sentinelReg = State.SentinelRegionIndex;
+      int sentinelCell = State.SentinelCellIndex;
+
+      for (int i = 0; i < dynFaceCount; i++)
+      {
+        int regA = regionA[i];
+        int regB = regionB[i];
+
+        // Faces the job skips outright can't crash — leave them alone.
+        if (regA == sentinelReg && regB == sentinelReg) continue;
+
+        bool aIsDynamic = regA >= poolStart && regA < sentinelReg;
+        bool bIsDynamic = regB >= poolStart && regB < sentinelReg;
+        if (aIsDynamic == bIsDynamic) continue;
+
+        int dynReg = aIsDynamic ? regA : regB;
+        int staticReg = aIsDynamic ? regB : regA;
+        if (staticReg == sentinelReg) continue;
+
+        string? bad = null;
+
+        if (dynReg < 0 || dynReg >= pressureLen)
+          bad = $"dynReg {dynReg} outside PressureKpa (len={pressureLen})";
+        else if (staticReg < 0 || staticReg >= pressureLen)
+          bad = $"staticReg {staticReg} outside PressureKpa (len={pressureLen})";
+        else
+        {
+          int edgeIdx = sourceEdge[i];
+          // edgeIdx < 0 is handled (the job returns), only an out-of-range positive is fatal.
+          if (edgeIdx >= cellFaceLen)
+            bad = $"sourceEdge {edgeIdx} outside CellFaceCellA (len={cellFaceLen})";
+          else if (edgeIdx >= 0)
+          {
+            int dynSlot = dynReg - poolStart;
+            if (dynSlot < 0 || dynSlot >= dynWorldIdxLen)
+              bad = $"dynSlot {dynSlot} outside DynRegionWorldIdx (len={dynWorldIdxLen})";
+            else
+            {
+              int dynWorldIdx = State.DynamicRegions.WorldIdx[dynSlot];
+              if (dynWorldIdx >= worldToSimLen)
+                bad = $"dynWorldIdx {dynWorldIdx} outside WorldToSimIndex (len={worldToSimLen})";
+              else
+              {
+                int simA = State.GridLookups.CellFaceCellA[edgeIdx];
+                int simB = State.GridLookups.CellFaceCellB[edgeIdx];
+                int dynSimIdx = (dynWorldIdx >= 0) ? State.GridLookups.WorldToSimIndex[dynWorldIdx] : -1;
+                int neighborSimIdx = (simA == dynSimIdx) ? simB : simA;
+                if (neighborSimIdx != sentinelCell && (neighborSimIdx < 0 || neighborSimIdx >= simToWorldLen))
+                  bad = $"neighborSimIdx {neighborSimIdx} outside SimToWorldIndex (len={simToWorldLen})";
+              }
+            }
+          }
+        }
+
+        if (bad != null)
+        {
+          PneumaLog.Error(
+            $"[Pneuma] DetectBloom sanitizer tombstoned malformed dynamic face {i}: {bad}. " +
+            $"regionA={regA} regionB={regB} sourceEdge={sourceEdge[i]} " +
+            $"(poolStart={poolStart}, sentinelReg={sentinelReg}). This face would have caused an out-of-bounds crash.");
+          regionA[i] = sentinelReg;
+          regionB[i] = sentinelReg;
+          sourceEdge[i] = -1;
+        }
+      }
     }
   }
 }

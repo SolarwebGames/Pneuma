@@ -30,6 +30,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> MolarFractions;
 
+    [ReadOnly] public NativeArray<int> ActiveTicks;
+
     public NativeArray<int> EquilibriumTicks;
 
     public int DynamicRegionPoolStart;
@@ -54,6 +56,19 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           continue;
 
         int dynRegIdx = DynamicRegionPoolStart + slot;
+
+        // A freshly split region is born in exact equilibrium with its parent — ProcessSplit
+        // gives it the parent's temperature and a proportional share of its moles and volume,
+        // so n/V, T, P and composition all match on tick 1. Without this gate it would satisfy
+        // every tolerance below immediately and merge back after RequiredEquilibriumTicks while
+        // still actively exchanging heat, then re-split, churning faces every few ticks.
+        // ActiveTicks stays refreshed by SyncRegionTotalMoles for as long as the region is
+        // thermally or pressure dirty, which is exactly the window we must not merge in.
+        if (ActiveTicks.IsCreated && dynRegIdx < ActiveTicks.Length && ActiveTicks[dynRegIdx] > 0)
+        {
+          EquilibriumTicks[dynRegIdx] = 0;
+          continue;
+        }
 
         float pDyn = PressureKpa[dynRegIdx];
         float pParent = PressureKpa[parentRegIdx];
