@@ -23,6 +23,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> RegionInvVolConst;
+    /// <summary>Region gas volumes (m^3), for the convective-mixing molar density.</summary>
+    [ReadOnly] public NativeArray<float> RegionVolumes;
 
     [ReadOnly] public NativeArray<float> GasCollisionDiameters;
     [ReadOnly] public NativeArray<float> MinCollisionDiameter;
@@ -46,6 +48,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public int FaceStride;
     public int FaceCount;
     public float TimeStep;
+
+    /// <summary>
+    /// Volume (m^3) to credit the sentinel with when computing its molar density for convective
+    /// mixing. Passed in rather than read from AtmosphereGrid.DefaultCellVolume because this
+    /// assembly only references SolarWeb.Pneuma.Shared, not Simulation.
+    /// </summary>
+    public float SentinelCellVolume;
 
     public void Execute(int g)
     {
@@ -90,11 +99,54 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float advectedFrac = math.select(fracB, fracA, combinedVel > 0);
         float advectionRate = combinedVel * advectedFrac * combinedScale;
 
+        // Molecular diffusion plus the convective counterflow below. Both ride the fraction
+        // gradient, and both are mass-neutral only as a SUM over gases: at any face,
+        // sum_g(fracA_g - fracB_g) = 1 - 1 = 0. Nothing here may drop or rescale an individual
+        // gas on a per-gas condition, or that cancellation breaks and the face acquires a net
+        // mass flux. At a sentinel face that flux is booked on the room side only
+        // (AccumulateRegionDiffusionFlux treats the outdoors as an open boundary), so it is
+        // destroyed outright and the room silently loses gas.
+        //
+        // This job is IJobParallelFor over gases, so any condition written here sees exactly one
+        // gas and cannot know whether the others cancel it. Per-face scalars (openness, the eddy
+        // velocity, TimeStep) are safe because they multiply every gas equally.
         float diffusionRate = FaceGasPermeability[fIdx] * (fracA - fracB) * FaceTFactor[fIdx] * scaledS;
+
+        // Convective mixing. The same counterflow that carries heat in ComputeFaceThermalFlux also
+        // swaps composition: circulation moves far more gas between cells than molecular diffusion
+        // does, which is why smoke and CO2 spread through a room rather than creeping. Net mass is
+        // zero, so this rides on the fraction gradient like diffusion and is bounded by the same
+        // gradient-equilibration clamp below.
+        if (FaceGasPermeability[fIdx] > 0f)
+        {
+          int hot = (TemperatureK[iA] > TemperatureK[iB]) ? iA : iB;
+          float hotVolume = (hot == SentinelRegionIndex) ? SentinelCellVolume : RegionVolumes[hot];
+          float forced = (flowDir == 0) ? FaceActivePumpRate[fIdx] : 0f;
+
+          // Circulation scales with how open the face is, not just its area. A door at 0.002-0.01
+          // permeability would otherwise stir exactly like an open doorway. Per-face, so it scales
+          // every gas equally and the cancellation above still holds.
+          float openness = SolarWeb.Pneuma.MathA.ThermalMath.CalculateFaceOpenness(
+              FaceGasPermeability[fIdx], FaceSurfaceArea[fIdx]);
+
+          float exchangeUMoles = SolarWeb.Pneuma.MathA.ThermalMath.CalculateConvectiveExchangeUMoles(
+              TemperatureK[iA], TemperatureK[iB], FaceSurfaceArea[fIdx],
+              (float)TotalUMoles[hot], hotVolume, forced, openness);
+
+          diffusionRate += exchangeUMoles * (fracA - fracB) * TimeStep;
+        }
 
         if (flowDir != 0)
         {
-          diffusionRate = math.select(math.min(0f, diffusionRate), math.max(0f, diffusionRate), flowDir > 0);
+          // One-way (check-valve) faces only pass anything while the pressure/wind
+          // gradient drives bulk flow in the allowed direction (combinedVel is already
+          // direction-masked above, so nonzero means the valve is open). Diffusion is
+          // fraction-driven and ignores absolute pressure, so without this gate it
+          // ratchets gas through a closed valve into a pressurized region forever.
+          bool valveOpen = flowDir > 0 ? combinedVel > 0f : combinedVel < 0f;
+          diffusionRate = valveOpen
+              ? math.select(math.min(0f, diffusionRate), math.max(0f, diffusionRate), flowDir > 0)
+              : 0f;
         }
 
         // Gradient-proportional equilibration limit: prevents per-tick gradient reversal (explicit stability).
@@ -104,7 +156,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int srcFaceCount = GetFaceCount(srcIdx);
         float nA = (float)TotalUMoles[iA];
         float nB = (float)TotalUMoles[iB];
-        float gradEquilLimit = math.abs(fracA - fracB) * math.min(nA, nB) * 0.25f / (float)srcFaceCount;
+        // The finite side sets the scale. min() would hand the limit to the sentinel, whose
+        // one-cell inventory is a density figure rather than a capacity — see LimitingMoles.
+        float limitingMoles = SolarWeb.Pneuma.MathA.ThermalMath.LimitingMoles(
+            nA, nB, iA == SentinelRegionIndex, iB == SentinelRegionIndex);
+        float gradEquilLimit = math.abs(fracA - fracB) * limitingMoles * 0.25f / (float)srcFaceCount;
         diffusionRate = math.clamp(diffusionRate, -gradEquilLimit, gradEquilLimit);
 
         // Back-pressure: reduce pump rate as destination pressure rises above source.
@@ -138,6 +194,21 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int netFaceCount = GetFaceCount(netSrcIdx);
         float safetyFactor = (flowDir != 0) ? 0.9f : 0.5f;
         float combinedLimit = (netSrcTotal * netSrcFrac * safetyFactor) / netFaceCount;
+
+        // An unbounded source cannot supply its own drain limit, so the destination's headroom
+        // becomes the stability scale: fill toward ambient, a quarter of the remaining gap per
+        // face per tick. This replaces the old behaviour where the refill rate was whatever the
+        // sentinel's fictional one-cell inventory happened to be, which made it swing with
+        // ambient pressure for no physical reason.
+        if (netSrcIdx == SentinelRegionIndex)
+        {
+          int destIdx = (fluxVal > 0) ? iB : iA;
+          combinedLimit = SolarWeb.Pneuma.MathA.ThermalMath.DestinationHeadroomUMoles(
+              PressureKpa[SentinelRegionIndex], PressureKpa[destIdx],
+              RegionInvVolConst.IsCreated ? RegionInvVolConst[destIdx] : 0f,
+              TemperatureK[destIdx], netSrcFrac, GetFaceCount(destIdx));
+        }
+
         fluxVal = math.clamp(fluxVal, -combinedLimit, combinedLimit);
 
         if (flowDir != 0)

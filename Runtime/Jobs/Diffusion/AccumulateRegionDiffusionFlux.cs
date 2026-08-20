@@ -19,6 +19,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingGasDelta;
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingLiquidDelta;
 
+    /// <summary>
+    /// Signed micromoles crossing the open boundary this tick, indexed by gas. Positive means gas
+    /// entered the map from outdoors. This job is IJobParallelFor over gases, so slot g belongs to
+    /// exactly one thread — plain accumulation, no atomics. See
+    /// <see cref="Grid.RegionGasComposition.BoundaryFluxUMoles"/>.
+    /// </summary>
+    public NativeArray<long> BoundaryFluxUMoles;
+
     public int GasCount;
     public int RegionStride;
     public int FaceStride;
@@ -38,7 +46,20 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int iA = FaceRegionA[fIdx];
         int iB = FaceRegionB[fIdx];
 
-        if (iA == SentinelIndex || iB == SentinelIndex) continue;
+        // The sentinel is the outdoors: an unbounded open boundary, not a region with a
+        // balance sheet. Gas crossing into the map is created and gas venting out is
+        // destroyed, so we book the delta on the real side only and leave the sentinel
+        // untouched — which is exactly what ApplyConservativeRegionFlux already assumes when
+        // it early-returns on the sentinel index.
+        //
+        // This previously skipped the face outright whenever either side was the sentinel,
+        // which silently discarded every room-to-outdoors flux in both directions: rooms
+        // could not vent to space and could not fill from outside air. ComputeRegionGasDiffusion
+        // still wrote a real flux for those faces and the flow arrows still drew it, so the
+        // simulation looked alive while no moles ever moved.
+        bool aIsSentinel = iA == SentinelIndex;
+        bool bIsSentinel = iB == SentinelIndex;
+        if (aIsSentinel && bIsSentinel) continue;
 
         float flux = FaceGasFlux[fluxOffset + fIdx];
         if (math.abs(flux) < 1e-6f) continue;
@@ -46,8 +67,17 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         long gasDeltaLong = (long)math.round(flux);
         if (gasDeltaLong != 0)
         {
-          Interlocked.Add(ref pGasDelta[gasOffset + iA], -gasDeltaLong);
-          Interlocked.Add(ref pGasDelta[gasOffset + iB], gasDeltaLong);
+          if (!aIsSentinel) Interlocked.Add(ref pGasDelta[gasOffset + iA], -gasDeltaLong);
+          if (!bIsSentinel) Interlocked.Add(ref pGasDelta[gasOffset + iB], gasDeltaLong);
+
+          // Record what crossed the open boundary. Flux is signed A->B, so when A is the sentinel
+          // a positive flux is gas entering the map, and when B is the sentinel a positive flux is
+          // gas leaving it. Exactly one of these can fire: the both-sentinel case returned above.
+          if (BoundaryFluxUMoles.IsCreated)
+          {
+            if (aIsSentinel) BoundaryFluxUMoles[g] += gasDeltaLong;
+            else if (bIsSentinel) BoundaryFluxUMoles[g] -= gasDeltaLong;
+          }
         }
 
         if (g == 0)
@@ -70,8 +100,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
                   long liqToMove = (long)math.round(srcLiquid * fracMoved);
                   if (liqToMove > 0)
                   {
-                    Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + srcIdx], -liqToMove);
-                    Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + dstIdx], liqToMove);
+                    // Same open-boundary rule as the gas delta above.
+                    if (srcIdx != SentinelIndex)
+                      Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + srcIdx], -liqToMove);
+                    if (dstIdx != SentinelIndex)
+                      Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + dstIdx], liqToMove);
                   }
                 }
               }

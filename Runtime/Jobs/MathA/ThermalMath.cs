@@ -43,6 +43,84 @@ namespace SolarWeb.Pneuma.MathA
     /// across a temperature difference dT = tA - tB in a single explicit timestep.
     /// Returns maxFlux with the same sign as dT (positive means A loses heat to B).
     /// </summary>
+    public static float CalculateMaxEquilibriumFlux(float dT, float capA, float capB, bool aIsSentinel, bool bIsSentinel)
+    {
+      if (aIsSentinel && bIsSentinel) return 0f;
+      if (aIsSentinel) return dT * capB;
+      if (bIsSentinel) return dT * capA;
+
+      if (capA <= 1e-6f || capB <= 1e-6f) return 0f;
+      return dT * (capA * capB) / (capA + capB);
+    }
+
+    /// <summary>
+    /// Mole count that should set the stability scale for a face, given both endpoints.
+    ///
+    /// Explicit-integration clamps exist to stop a region overshooting in a single step. Only a
+    /// FINITE region can overshoot, so an infinite reservoir must never be the limiter. The
+    /// sentinel is credited with exactly one cell of gas — enough to give it the right density,
+    /// which is all the flux equations need — but that figure is inventory, not capacity, and
+    /// using it as a limit throttles exchange with the outdoors by a factor that swings with
+    /// ambient pressure (~10x on a terrestrial map, ~10^5 against vacuum).
+    ///
+    /// Mirrors the convention <see cref="CalculateMaxEquilibriumFlux"/> already uses on the
+    /// thermal side, where the sentinel is likewise treated as unbounded.
+    /// </summary>
+    public static float LimitingMoles(float nA, float nB, bool aIsSentinel, bool bIsSentinel)
+    {
+      if (aIsSentinel && bIsSentinel) return 0f;
+      if (aIsSentinel) return nB;
+      if (bIsSentinel) return nA;
+      return math.min(nA, nB);
+    }
+
+    /// <summary>
+    /// Micromoles the destination can still absorb before reaching <paramref name="targetKpa"/>,
+    /// scaled to a safe per-face share. Used where the source is unbounded and therefore cannot
+    /// supply the limit itself — the destination's headroom becomes the stability scale instead.
+    ///
+    /// The 0.25 share makes the approach geometric, so pressure converges on the target without
+    /// overshooting however many faces feed the region.
+    /// </summary>
+    public static float DestinationHeadroomUMoles(float targetKpa, float destKpa, float destInvVolConst,
+                                                  float destTemperatureK, float sourceFrac, int destFaceCount)
+    {
+      float denom = destInvVolConst * destTemperatureK;
+      if (denom <= 1e-6f) return 0f;
+
+      float gapKpa = targetKpa - destKpa;
+      if (gapKpa <= 0f) return 0f;
+
+      float uMolesToTarget = (gapKpa * 1000f / denom) * 1_000_000f;
+      return (uMolesToTarget * 0.25f * sourceFrac) / math.max(1, destFaceCount);
+    }
+
+    /// <summary>
+    /// Clamps a heat flux (Joules) so it does not exceed the equilibrium flux maxFlux.
+    /// </summary>
+    public static float ClampToEquilibriumFlux(float flux, float maxFlux)
+    {
+      if (math.abs(flux) > math.abs(maxFlux))
+      {
+        return maxFlux;
+      }
+      return flux;
+    }
+
+    /// <summary>
+    /// Calculates the heat capacity of a region based on gas mixture and vacuum floor,
+    /// then applies energy flux (Joules) to update the temperature.
+    /// Used by both static (ApplyRegionThermalFlux) and dynamic (ApplyDynamicThermalFlux) jobs.
+    /// </summary>
+    /// <param name="arrivingUMoles">
+    /// Moles that flowed into the region this tick and are not yet reflected in
+    /// <paramref name="totalUMoles"/> (which is a pre-tick snapshot). Advected heat must be
+    /// divided by the capacity of the gas that ends up in the region, not the gas that was
+    /// there before — otherwise the update is a perturbation rather than a mixture and
+    /// overshoots by roughly the ratio of arriving to resident moles. That error is unbounded
+    /// as the resident count approaches zero, which is exactly the case of outside air rushing
+    /// into a depressurized room.
+    /// </param>
     public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float structuralCapacity = 0f, float arrivingUMoles = 0f)
     {
       float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, structuralCapacity);

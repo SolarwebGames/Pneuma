@@ -132,6 +132,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceCombinedTFactor = State.DynamicFaces.TFactor.AsArray(),
         TimeStep = timeStep,
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
+        FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
       }.Schedule(dynFaceCount, 32, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
@@ -164,6 +165,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelRegionIndex = State.SentinelRegionIndex,
         TimeStep = timeStep,
         FaceActivePumpRate = State.RegionFaceBuffer.FaceActivePumpRate,
+        FaceFlowDirection = State.RegionFaceBuffer.FaceFlowDirection,
       }.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);

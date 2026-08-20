@@ -106,6 +106,106 @@ namespace SolarWeb.Pneuma.Simulation
 		}
 
 		/// <summary>
+		/// DEBUG-only invariant check: every dynamic-face per-face row list must share one length
+		/// (see <see cref="Grid.DynamicFaceBuffer.HealRowLengths"/>). Any mismatch means a per-face
+		/// list is not being maintained in lockstep — a native out-of-bounds read waiting to happen.
+		/// Compiled out of release builds, which trust the source-level lockstep in RegionGraphMutator.
+		/// </summary>
+		[System.Diagnostics.Conditional("DEBUG")]
+		private void DebugValidateDynamicFaceLockstep()
+		{
+			int orphans = State.DynamicFaces.HealRowLengths(out int minLen, out int maxLen);
+			if (orphans > 0)
+				Logging.PneumaLog.Error(
+					$"[Pneuma] DynamicFaces row lists were desynced (min={minLen}, max={maxLen}); trimmed {orphans} " +
+					$"orphaned face(s). A per-face row list is not being maintained in lockstep with RegionA — " +
+					$"a dynamic-face job would have read out of bounds. SimTick={SimulationTick}.");
+		}
+
+		/// <summary>
+		/// Running total of gas micromoles held by real regions, captured before the transport
+		/// pipeline runs. Only meaningful inside a tick, and only in DEBUG builds.
+		/// </summary>
+		private long debugTransportMolesBefore;
+
+		/// <summary>
+		/// Sums gas micromoles across every real region. The sentinel is excluded deliberately: it
+		/// is an open boundary re-pinned to ambient every tick by <see cref="SyncSentinelPhysics"/>,
+		/// so its slot is a boundary condition, not inventory.
+		/// </summary>
+		private long DebugSumRealRegionMoles()
+		{
+			var uMoles = State.RegionGasComposition.uMoles;
+			int stride = State.RegionStride;
+			int sentinel = State.SentinelRegionIndex;
+
+			long total = 0;
+			for (int g = 0; g < State.GasCount; g++)
+			{
+				int row = g * stride;
+				for (int r = 0; r < sentinel; r++) total += uMoles[row + r];
+			}
+			return total;
+		}
+
+		/// <summary>
+		/// Opens the transport mass-conservation window. Pairs with
+		/// <see cref="DebugEndTransportMassLedger"/>.
+		/// </summary>
+		[System.Diagnostics.Conditional("DEBUG")]
+		private void DebugBeginTransportMassLedger()
+		{
+			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
+			if (boundary.IsCreated)
+				for (int g = 0; g < boundary.Length; g++) boundary[g] = 0;
+
+			debugTransportMolesBefore = DebugSumRealRegionMoles();
+		}
+
+		/// <summary>
+		/// DEBUG-only invariant: across the transport pipeline (diffusion → sum → accumulate →
+		/// apply) the only legitimate change to total gas is what crossed an open boundary. No
+		/// chemistry runs in that window — combustion, phase transitions and metabolism all come
+		/// later in the tick — so the balance closes exactly and needs no reaction model.
+		///
+		/// Exact equality is deliberate. The deltas are integer micromoles accumulated by integer
+		/// addition, so any tolerance would just be somewhere for a leak to hide. A per-species
+		/// asymmetry at a sentinel face — the failure mode that silently drained rooms once already
+		/// — shows up here the tick it happens.
+		/// </summary>
+		/// <param name="transportDone">
+		/// Handle for the last transport job. Completed here rather than at the call site so the
+		/// sync point disappears along with the rest of this method in release builds.
+		/// </param>
+		[System.Diagnostics.Conditional("DEBUG")]
+		private void DebugEndTransportMassLedger(JobHandle transportDone)
+		{
+			transportDone.Complete();
+
+			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
+			if (!boundary.IsCreated) return;
+
+			long crossed = 0;
+			for (int g = 0; g < boundary.Length; g++) crossed += boundary[g];
+
+			long after = DebugSumRealRegionMoles();
+			long expected = debugTransportMolesBefore + crossed;
+
+			if (after != expected)
+			{
+				Logging.PneumaLog.Error(
+					$"[Pneuma] Transport mass ledger did not balance. " +
+					$"before={debugTransportMolesBefore} crossedBoundary={crossed} " +
+					$"expected={expected} actual={after} drift={after - expected} uMol. " +
+					$"Gas was created or destroyed by the transport pipeline outside the open " +
+					$"boundary — check for a per-species condition in ComputeRegionGasDiffusion, " +
+					$"which is IJobParallelFor over gases and where any per-gas branch breaks the " +
+					$"sum_g(fracA-fracB)=0 cancellation that makes counterflow mass-neutral. " +
+					$"SimTick={SimulationTick}.");
+			}
+		}
+
+		/// <summary>
 		/// Writes ambient-environment values into the sentinel region slot so compute jobs
 		/// can read it like any other region — no per-job branching for sentinel endpoints.
 		/// Must be called on the main thread before scheduling diffusion jobs each tick.
@@ -121,12 +221,14 @@ namespace SolarWeb.Pneuma.Simulation
 			long ambTotal = amb.TotalUMolesInOneCell;
 			st.RegionGasComposition.TotalUMoles[sent] = ambTotal;
 
-			float T = amb.TemperatureK;
-			float P = Unity.Mathematics.math.max(amb.TotalPressureKpa, 1e-3f);
-			st.RegionPhysicsBuffer.SpeedOfSound[sent] = Unity.Mathematics.math.sqrt(1.4f * 8314f * T / 29f);
-			st.RegionPhysicsBuffer.TFactor[sent] = T / P;
-			float nMol = ambTotal / 1_000_000f;
-			st.RegionPhysicsBuffer.InvVolConst[sent] = (nMol > 1e-9f) ? 1f / (nMol * 8.31446f) : 0f;
+			// Derived physics (SpeedOfSound, TFactor, InvVolConst) is deliberately NOT written here.
+			// SyncAndPrecomputeRegions is scheduled over SentinelRegionIndex + 1 — inclusive of the
+			// sentinel — and force-marks it dirty, so it recomputes all three from the values above
+			// before the only consumer (PrecomputeFacePhysics) runs. Writing them here was dead, and
+			// worse, silently disagreed: TFactor was set to T/P (~27000 in vacuum) where the job
+			// computes the dimensionless (T/T_ambient)^0.75, which for the sentinel is exactly 1.0
+			// because it sits at ambient by definition; InvVolConst used 1/(nMol*R) where the job
+			// uses R/volume. Re-adding any of them would reintroduce a latent ordering trap.
 
 			for (int g = 0; g < st.GasCount; g++)
 			{

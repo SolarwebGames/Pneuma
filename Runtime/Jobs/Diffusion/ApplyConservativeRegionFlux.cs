@@ -5,11 +5,19 @@ using Unity.Mathematics;
 
 namespace SolarWeb.Pneuma.Jobs.Diffusion
 {
+  /// <summary>
+  /// Applies the accumulated per-region flux deltas to the composition arrays.
+  ///
+  /// Runs over ALL regions, not the active list: the diffusion jobs compute flux for
+  /// every face regardless of endpoint activity, and ClearConservativeFluxDeltas wipes
+  /// the pending arrays each tick. If application were gated on activity, flux across an
+  /// active↔inactive face would be applied on one side and discarded on the other,
+  /// creating or destroying gas. Regions that receive a nonzero delta are woken via
+  /// ActiveTicks; regions with all-zero deltas only cost the per-gas reads.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
-  public struct ApplyConservativeRegionFlux : IJobParallelForDefer
+  public struct ApplyConservativeRegionFlux : IJobParallelFor
   {
-    [ReadOnly] public NativeArray<int> ActiveRegionIndices;
-
     [ReadOnly] public NativeArray<long> PendingGasDelta;
     [ReadOnly] public NativeArray<long> PendingLiquidDelta;
     [ReadOnly] public NativeArray<long> PendingSolidDelta;
@@ -25,9 +33,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public int RegionStride;
     public int SentinelIndex;
 
-    public void Execute(int index)
+    public void Execute(int simIdx)
     {
-      int simIdx = ActiveRegionIndices[index];
       if (simIdx == SentinelIndex) return;
 
       bool hasSignificantFlux = false;

@@ -15,6 +15,21 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> PressureKpa;
     public NativeArray<float> PreviousPressureKpa;
 
+    /// <summary>
+    /// Signed micromoles that crossed a sentinel (outdoors) face this tick, one slot per gas.
+    /// Positive means gas entered the map from outside; negative means it vented out.
+    ///
+    /// The sentinel is an open boundary with no balance sheet, so AccumulateRegionDiffusionFlux
+    /// books only the real side of such a face — gas crossing it is genuinely created or destroyed.
+    /// That is correct, but it also means a bug that invents or loses gas at the boundary is
+    /// indistinguishable from normal venting. Recording the crossing turns "gas vanished" into a
+    /// named term the transport invariant can balance against.
+    ///
+    /// Written by AccumulateRegionDiffusionFlux, which is IJobParallelFor over gases, so slot g is
+    /// touched by exactly one thread and needs no atomics.
+    /// </summary>
+    public NativeArray<long> BoundaryFluxUMoles;
+
     public void Initialize(int regionStride, int gasCount)
     {
       uMoles.Resize(regionStride * gasCount);
@@ -26,6 +41,8 @@ namespace SolarWeb.Pneuma.Grid
       InvTotalUMoles.Resize(regionStride);
       PressureKpa.Resize(regionStride);
       PreviousPressureKpa.Resize(regionStride);
+
+      BoundaryFluxUMoles.Resize(gasCount);
     }
 
     public void Dispose()
@@ -36,6 +53,9 @@ namespace SolarWeb.Pneuma.Grid
       RegionNetFlux.SafeDispose();
       TotalUMoles.SafeDispose();
       InvTotalUMoles.SafeDispose();
+      PressureKpa.SafeDispose();
+      PreviousPressureKpa.SafeDispose();
+      BoundaryFluxUMoles.SafeDispose();
     }
   }
 }
