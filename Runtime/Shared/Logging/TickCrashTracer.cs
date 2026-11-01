@@ -14,13 +14,14 @@ namespace SolarWeb.Pneuma.Logging
   /// job synchronously before the next starts, recording the job name immediately before it
   /// runs means the last name written is the job that crashed.
   ///
-  /// Cost is kept negligible so it can stay on every tick: a single file handle is held open,
-  /// and each <see cref="Mark"/> seeks to 0 and overwrites a fixed-width line, flushing only
-  /// to the OS (NOT fsync). A process access-violation does not lose OS-buffered writes — the
-  /// kernel still owns those bytes and commits them — so the last mark survives the crash
-  /// without paying a disk sync per job.
+  /// A single file handle is held open, and each <see cref="Mark"/> seeks to 0 and overwrites a
+  /// fixed-width line, flushing only to the OS (NOT fsync). A process access-violation does not
+  /// lose OS-buffered writes — the kernel still owns those bytes and commits them — so the last
+  /// mark survives the crash without paying a disk sync per job.
   ///
-  /// The host (e.g. the RimWorld mod) sets <see cref="FilePath"/> and toggles <see cref="Enabled"/>.
+  /// Disabled by default. The host (e.g. the RimWorld mod) sets <see cref="FilePath"/> and toggles
+  /// <see cref="Enabled"/>, and should enable <c>AtmosphereManager.SequentialMode</c> alongside it —
+  /// that sequential completion, not the writes, is the main cost of tracing.
   /// </summary>
   public static class TickCrashTracer
   {

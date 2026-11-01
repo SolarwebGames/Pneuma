@@ -11,7 +11,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
   ///
   /// Advective heat is asymmetric: only the receiving region's temperature changes.
   /// The source region loses mass but its remaining gas stays at the same temperature
-  /// (homogeneous loss). The conductive term (already applied by ApplyRegionThermalFlux)
+  /// (homogeneous loss). The convective term (already applied by ApplyRegionThermalFlux)
   /// is symmetric and correct with the ±1 sign convention.
   ///
   /// Reads <see cref="TemperatureKSnapshot"/> (= PreviousTemperatureK, the pre-tick snapshot
@@ -40,10 +40,16 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
 
-    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
-    [ReadOnly] public NativeArray<float> InternalMassThermalCapacity;
-
     public NativeArray<float> TemperatureK;
+
+    /// <summary>
+    /// Per-region breakdown of what advection did this tick, for the heat budget. Write-only here and
+    /// read by nothing in the simulation — they exist so a capture can say which advective term moved
+    /// a room rather than reporting one opaque residual.
+    /// </summary>
+    [WriteOnly] public NativeArray<float> AdvectiveEnthalpyJoules;
+    [WriteOnly] public NativeArray<float> FlowWorkJoules;
+    [WriteOnly] public NativeArray<float> PumpWorkJoules;
 
     public int GasCount;
     public int FaceStride;
@@ -57,11 +63,21 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       int offset = RegionFaceOffsets[simIdx];
       int count = RegionFaceCounts[simIdx];
-      if (count == 0) return;
+      if (count == 0)
+      {
+        // Zero the budget terms rather than leaving last tick's values to be read as this tick's,
+        // the same way ComputeStructureAndMassGasThermalExchange clears its flux for a skipped region.
+        if (AdvectiveEnthalpyJoules.IsCreated) AdvectiveEnthalpyJoules[simIdx] = 0f;
+        if (FlowWorkJoules.IsCreated) FlowWorkJoules[simIdx] = 0f;
+        if (PumpWorkJoules.IsCreated) PumpWorkJoules[simIdx] = 0f;
+        return;
+      }
 
       float tSelf = TemperatureKSnapshot[simIdx];
       float pSelf = PressureKpa[simIdx];
       float advJoules = 0f;
+      float pumpJoules = 0f;
+      float enthalpyJoules = 0f;
 
       // Tracked so the temperature update divides by the capacity of the gas that ends up here,
       // not the pre-tick snapshot. Net outflow feeds adiabatic expansion cooling instead.
@@ -99,27 +115,31 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           bool pumpPushingIntoMe = (isRegionA && flowDir < 0) || (!isRegionA && flowDir > 0);
           if (pumpPushingIntoMe)
           {
-            advJoules += ThermalMath.CalculatePumpWorkJ(
+            pumpJoules += ThermalMath.CalculatePumpWorkJ(
                 pSelf, PressureKpa[nbr], TemperatureKSnapshot[nbr],
                 inflowUMoles, FaceActivePumpRate[fIdx], TimeStep, FaceMaxPumpPressureKpa[fIdx]);
           }
         }
 
-        advJoules += ThermalMath.CalculateAdvectiveJoules(inflowHeatCapFlux, TemperatureKSnapshot[nbr], tSelf);
+        enthalpyJoules += ThermalMath.CalculateAdvectiveJoules(inflowHeatCapFlux, TemperatureKSnapshot[nbr], tSelf);
       }
 
-      // Net mass loss expands the gas that stays behind. Only the net matters — a region with
-      // balanced in- and outflow is being flushed, not decompressed.
-      float netOutflow = departingUMoles - arrivingUMoles;
-      if (netOutflow > 0f)
-      {
-        advJoules += ThermalMath.CalculateExpansionCoolingJoules(
-            netOutflow, (float)TotalUMoles[simIdx], tSelf, MixtureMolarCp[simIdx]);
-      }
+      // Net mass loss expands the gas that stays behind and net gain compresses it. Only the net
+      // matters — a region with balanced in- and outflow is being flushed, not decompressed. Signed
+      // and unguarded: this is the R*T*dn term of the rigid-volume balance, complementary to the
+      // inflow-only mixing term above rather than a duplicate of it. See CalculateFlowWorkJoules.
+      float netInflow = arrivingUMoles - departingUMoles;
+      float flowWorkJoules = ThermalMath.CalculateFlowWorkJoules(
+          netInflow, (float)TotalUMoles[simIdx], tSelf, MixtureMolarCp[simIdx]);
+
+      advJoules += pumpJoules + enthalpyJoules + flowWorkJoules;
+
+      if (AdvectiveEnthalpyJoules.IsCreated) AdvectiveEnthalpyJoules[simIdx] = enthalpyJoules;
+      if (FlowWorkJoules.IsCreated) FlowWorkJoules[simIdx] = flowWorkJoules;
+      if (PumpWorkJoules.IsCreated) PumpWorkJoules[simIdx] = pumpJoules;
 
       float temp = TemperatureK[simIdx];
-      float structuralCap = (EnclosingThermalCapacity.IsCreated && simIdx >= 0 && simIdx < EnclosingThermalCapacity.Length) ? (EnclosingThermalCapacity[simIdx] + InternalMassThermalCapacity[simIdx]) : 0f;
-      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules, structuralCap, arrivingUMoles);
+      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules, arrivingUMoles);
       TemperatureK[simIdx] = temp;
     }
   }

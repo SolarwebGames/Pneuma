@@ -32,6 +32,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<sbyte> CellFlowDirX;
     [ReadOnly] public NativeArray<sbyte> CellFlowDirZ;
     [ReadOnly] public NativeArray<byte> CellFlags;
+    [ReadOnly] public NativeArray<float> CellRadiativeConductivity;
 
     [ReadOnly] public NativeArray<float> CellTopPermeability;
     [ReadOnly] public NativeArray<float> CellTopConductivity;
@@ -119,9 +120,6 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         FaceGasPermeability[faceIdx] = totalP;
         FaceThermalConductivity[faceIdx] = totalK;
-        // Was hardcoded to 0, which silently disabled radiative loss through every roof and floor
-        // face and left ComputeFaceRadiativeFlux short-circuiting on epsilon <= 0 for the whole map.
-        //
         // Averaged, not summed, unlike permeability and conductance: those are extensive (parallel
         // paths add), but emissivity is intensive and ComputeFaceRadiativeFlux already multiplies
         // by the face's total surface area. Summing would count the area twice.
@@ -145,10 +143,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       int linkOffset = FaceLinkOffsets[faceIdx];
       int linkCount = FaceLinkCounts[faceIdx];
 
+      // Faces with no link walk — pipe, tank and radiator faces — keep the metrics they were built
+      // with, emissivity included.
       if (linkCount == 0) return;
 
       float totalGasConductance = 0f;
       float totalThermalConductance = 0f;
+      float totalOuterEmissivity = 0f;
       float minColDia = 0f;
       float maxColDia = float.MaxValue;
       float finalPumpRate = 0f;
@@ -161,8 +162,18 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int startWorldIdx = FaceLinkWorldStart[linkIdx];
         int3 dir = FaceLinkDirection[linkIdx];
 
+        // Half a cell of open air at each end of the gas path.
         float linkGasR = 0.5f / (1.0f * 2.5f);
-        float linkThermR = 0.5f / (0.065f * 2.5f);
+
+        // The solid path carries no air: it is conduction through structure, shell to shell, with the
+        // air on each side reached through surface films instead. Any crossed cell with no solid in it
+        // breaks the path, and a walk that crosses no solid at all conducts nothing.
+        float linkSolidR = 0f;
+        bool anySolid = false;
+        bool solidBroken = false;
+        bool endsOutdoors = false;
+        float outerEmissivity = 0f;
+
         float linkMaxP = 0f;
         float linkMinColDia = 0f;
         float linkMaxColDia = float.MaxValue;
@@ -181,8 +192,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           if (curX < 0 || curX >= MapWidth || curZ < 0 || curZ >= MapHeight)
           {
             linkGasR += 0.5f / (1.0f * 2.5f);
-            linkThermR += 0.5f / (0.065f * 2.5f);
             if (!hitBarrier) linkMaxP = float.MaxValue;
+            endsOutdoors = true;
             break;
           }
 
@@ -193,8 +204,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           if ((flags & 8) != 0 || (flags & 32) != 0)
           {
             linkGasR += 0.5f / (1.0f * 2.5f);
-            linkThermR += 0.5f / (0.065f * 2.5f);
             if (!hitBarrier) linkMaxP = float.MaxValue;
+            endsOutdoors = (flags & 32) != 0;
             break;
           }
 
@@ -202,7 +213,18 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           float cellCond = CellThermalConductivity[currentWorldIdx];
 
           linkGasR += 1.0f / (cellPerm * 2.5f);
-          linkThermR += 1.0f / (math.max(0.0001f, cellCond) * 2.5f);
+
+          if (cellCond > 0f)
+          {
+            linkSolidR += 1.0f / cellCond;
+            anySolid = true;
+            outerEmissivity = CellRadiativeConductivity[currentWorldIdx];
+          }
+          else
+          {
+            solidBroken = true;
+          }
+
           linkMaxP += CellMaxPressureDeltaKpa[currentWorldIdx];
           hitBarrier = true;
 
@@ -223,7 +245,15 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         }
 
         totalGasConductance += 1.0f / math.max(0.0001f, linkGasR);
-        totalThermalConductance += 1.0f / math.max(0.0001f, linkThermR);
+
+        if (anySolid && !solidBroken)
+          totalThermalConductance += 1.0f / linkSolidR;
+
+        // A wall whose far side is open to the outdoors radiates from that outer face, at the
+        // emissivity of the outermost solid it crossed. Walls between two rooms radiate nothing: both
+        // sides are inside, and heat between them is conduction.
+        if (anySolid && endsOutdoors)
+          totalOuterEmissivity += outerEmissivity;
 
         if (linkMaxP < minMaxPressure) minMaxPressure = linkMaxP;
 
@@ -236,10 +266,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       FaceGasPermeability[faceIdx] = totalGasConductance;
       FaceThermalConductivity[faceIdx] = totalThermalConductance;
-      // Deliberately not written. The link walk carries no emissivity data for horizontal faces,
-      // so the value assigned at build time stands. This used to hard-zero, which would have
-      // wiped a radiator's emissivity the moment such a face had any links — harmless only
-      // because the linkCount == 0 early-out above happened to fire first for those faces.
+      // The mean over links, not the sum: each link is one 2.5 m² cell side of the face's area, and
+      // ComputeFaceRadiativeFlux multiplies by that whole area.
+      FaceRadiativeConductivity[faceIdx] = totalOuterEmissivity / linkCount;
       FaceMaxPressureDeltaKpa[faceIdx] = minMaxPressure;
       MinCollisionDiameter[faceIdx] = minColDia;
       MaxCollisionDiameter[faceIdx] = maxColDia;

@@ -71,10 +71,11 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       float pressureKpa = PressureKpa[simIdx];
       float tempK = TemperatureK[simIdx];
 
-      // Calculate current total thermal capacity of the region (Gases)
-      float moles = totalUMol / 1_000_000f;
-      float vacuumCapacity = (RegionVolumes[simIdx] / 2.5f) * 30f;
-      float totalThermalCapacity = (MixtureMolarCp[simIdx] * moles + vacuumCapacity) * AtmosphereCalc.GetTemperatureCapacityFactor(tempK);
+      // Calculate current total thermal capacity of the region's gas. Was an inline copy of
+      // GetRegionThermalCapacity; call the helper so the constant-volume gas capacity stays defined
+      // in one place.
+      float totalThermalCapacity = ThermalMath.GetRegionThermalCapacity(
+          (float)totalUMol, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK);
 
       if (totalThermalCapacity <= 0) return;
 

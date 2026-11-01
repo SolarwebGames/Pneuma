@@ -26,16 +26,50 @@ namespace SolarWeb.Pneuma.MathA
     public const float PumpMaxSourceTempK = 2000f;
 
     /// <summary>
-    /// Calculates the heat capacity (Joules per Kelvin) of a region based on gas mixture,
-    /// volume/vacuum floor, and structural/internal mass thermal capacity.
+    /// Heat capacity floor (J/K) credited to a region's gas node per standard cell of volume. About 2%
+    /// of what a cell of air at one atmosphere holds, so it is invisible while gas is present and only
+    /// guards the division when a region is close to vacuum.
     /// </summary>
-    public static float GetRegionThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK, float structuralCapacity = 0f)
+    public const float VacuumCapacityPerCellJK = 30f;
+
+    /// <summary>
+    /// Heat capacity (Joules per Kelvin) of a region's GAS node: the gas mixture plus the small
+    /// per-volume floor above.
+    ///
+    /// A region is a RIGID control volume — rooms never change size — so the gas holding its own
+    /// energy does so at constant volume, and the capacity is Cv. Cp remains correct for gas
+    /// *crossing* a face (see <see cref="CalculateAdvectiveJoules"/>): that is transported enthalpy,
+    /// a different quantity, and pairing Cp on the streams against Cv here is what makes the balance
+    /// conserve energy exactly. See <see cref="CalculateFlowWorkJoules"/> for the full statement.
+    ///
+    /// Callers pass mixture Cp because that is what the physics buffer stores; the conversion belongs
+    /// here. Cv = Cp - R is exact rather than approximate — GasPhysicsAnalyzer derives Cv from
+    /// degrees of freedom and then defines Cp as Cv + R for every gas, so no gas in the registry can
+    /// disagree.
+    ///
+    /// Structure is deliberately NOT included. A region's shell and internal mass are separate nodes
+    /// with their own temperatures and reach the gas only through the surface films in
+    /// ComputeStructureAndMassGasThermalExchange. This once added their capacity here as well, which
+    /// counted every room's structure twice and made its air answer heaters, vents and leaks as
+    /// sluggishly as solid walls. Use <see cref="GetStructureThermalCapacity"/> for those nodes.
+    /// </summary>
+    public static float GetRegionThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK)
     {
       float moles = totalUMoles / 1_000_000f;
-      float airCapacity = mixtureMolarCp * moles;
-      float vacuumCapacity = (volume / 2.5f) * 30f;
-      float effectiveStructural = math.max(vacuumCapacity, structuralCapacity);
-      return (airCapacity + effectiveStructural) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+      // Floor guards a degenerate mixture; it cannot bind on a real gas (monatomic Cv is 12.5).
+      float mixtureMolarCv = math.max(1f, mixtureMolarCp - 8.314f);
+      float airCapacity = mixtureMolarCv * moles;
+      float vacuumCapacity = (volume / 2.5f) * VacuumCapacityPerCellJK;
+      return (airCapacity + vacuumCapacity) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+    }
+
+    /// <summary>
+    /// Heat capacity (J/K) of a structural node — a region's shell or internal mass — at the given
+    /// temperature, with the same high-temperature scaling the gas node gets.
+    /// </summary>
+    public static float GetStructureThermalCapacity(float capacity, float temperatureK)
+    {
+      return math.max(0f, capacity) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
     }
 
     /// <summary>
@@ -108,9 +142,8 @@ namespace SolarWeb.Pneuma.MathA
     }
 
     /// <summary>
-    /// Calculates the heat capacity of a region based on gas mixture and vacuum floor,
-    /// then applies energy flux (Joules) to update the temperature.
-    /// Used by both static (ApplyRegionThermalFlux) and dynamic (ApplyDynamicThermalFlux) jobs.
+    /// Applies energy flux (Joules) to a region's GAS temperature, dividing by the gas node's own
+    /// capacity. Used by every job that moves heat into or out of a region's air.
     /// </summary>
     /// <param name="arrivingUMoles">
     /// Moles that flowed into the region this tick and are not yet reflected in
@@ -121,13 +154,25 @@ namespace SolarWeb.Pneuma.MathA
     /// as the resident count approaches zero, which is exactly the case of outside air rushing
     /// into a depressurized room.
     /// </param>
-    public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float structuralCapacity = 0f, float arrivingUMoles = 0f)
+    public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float arrivingUMoles = 0f)
     {
-      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, structuralCapacity);
+      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK);
 
       if (capacity > 1e-6f)
       {
         float deltaT = math.clamp(joules / capacity, -MaxDeltaTPerApply, MaxDeltaTPerApply);
+        temperatureK = math.max(1f, temperatureK + deltaT);
+      }
+    }
+
+    /// <summary>Applies energy flux (Joules) to a structural node of the given raw capacity (J/K).</summary>
+    public static void ApplyStructureHeat(ref float temperatureK, float capacity, float joules)
+    {
+      float c = GetStructureThermalCapacity(capacity, temperatureK);
+
+      if (c > 1e-6f)
+      {
+        float deltaT = math.clamp(joules / c, -MaxDeltaTPerApply, MaxDeltaTPerApply);
         temperatureK = math.max(1f, temperatureK + deltaT);
       }
     }
@@ -160,6 +205,103 @@ namespace SolarWeb.Pneuma.MathA
 
       float actualPumpUMoles = math.min(pumpRate * timeStep, inflowUMoles);
       return actualPumpUMoles * 1e-6f * workPerMole;
+    }
+
+    // ── Structural heat paths ─────────────────────────────────────────────────────
+
+    /// <summary>FaceType of a region's roof face (0 is a horizontal cell-to-cell face).</summary>
+    public const byte RoofFaceType = 1;
+
+    /// <summary>FaceType of a region's floor face.</summary>
+    public const byte FloorFaceType = 2;
+
+    /// <summary>
+    /// FaceType of a vessel wall — a pipe run, tank or radiator — facing the air around it. RegionA is
+    /// the vessel, whose shell carries the face; RegionB is the space it sits in, whose GAS carries it,
+    /// because a pipe in a room trades heat with the room's air, not with the room's walls.
+    ///
+    /// Must match RegionFaceLink.VesselFaceType, which this assembly cannot reference.
+    /// </summary>
+    public const byte VesselFaceType = 3;
+
+    /// <summary>Natural-convection film coefficient between still indoor air and a surface, W/(m²·K), at one atmosphere.</summary>
+    public const float IndoorFilmCoefficientWm2K = 5f;
+
+    /// <summary>Outdoor surface film coefficient, W/(m²·K), at one atmosphere. Outdoor air is rarely still.</summary>
+    public const float OutdoorFilmCoefficientWm2K = 10f;
+
+    /// <summary>Below this pressure (kPa) gas stops convecting and a film conducts only in the free-molecular regime.</summary>
+    public const float RarefiedFilmPressureKpa = 1f;
+
+    /// <summary>Ceiling on <see cref="FilmPressureFactor"/>, so a pressurised tank cannot couple without bound.</summary>
+    public const float MaxFilmPressureFactor = 10f;
+
+    /// <summary>
+    /// A region whose shell is lighter than this (J/K) is treated as having none, and its side of a
+    /// structural or radiative face is carried by its gas instead. Doorways and test regions have no
+    /// shell, and a face must always have somewhere to put its heat.
+    /// </summary>
+    public const float MinShellCapacityJK = 1f;
+
+    /// <summary>
+    /// How a surface film scales with the pressure of the gas carrying it, relative to one standard
+    /// atmosphere.
+    ///
+    /// Natural convection goes roughly as the square root of gas density, so a film keeps much of its
+    /// strength in a thin atmosphere. Below <see cref="RarefiedFilmPressureKpa"/> the gas no longer
+    /// convects and conducts in the free-molecular regime, where transfer is proportional to pressure,
+    /// so the factor tapers linearly to exactly zero in vacuum. That zero is what lets a vented room's
+    /// walls and furniture hold their heat, and what stops a hull conducting into space.
+    /// </summary>
+    public static float FilmPressureFactor(float pressureKpa)
+    {
+      float p = math.max(0f, pressureKpa);
+      float standard = SolarWeb.Pneuma.Constants.AtmosphereConstants.StandardAtmosphereKpa;
+
+      if (p >= RarefiedFilmPressureKpa)
+        return math.min(MaxFilmPressureFactor, math.sqrt(p / standard));
+
+      return (p / RarefiedFilmPressureKpa) * math.sqrt(RarefiedFilmPressureKpa / standard);
+    }
+
+    /// <summary>Two conductances (W/K) in series. Zero if either path is broken.</summary>
+    public static float SeriesConductance(float a, float b)
+    {
+      if (a <= 0f || b <= 0f) return 0f;
+      return a * b / (a + b);
+    }
+
+    /// <summary>
+    /// Conductance (W/K) from a region's shell to the outdoors across a face whose solid conductance
+    /// is <paramref name="solidConductance"/>.
+    ///
+    /// Heat conducts through the structure to its outer skin and must then leave on an outdoor surface
+    /// film, so the two sit in series — and the film needs gas. Against vacuum it is zero and so is the
+    /// whole path; the skin can then only radiate (ComputeFaceRadiativeFlux). Without this, a hull
+    /// conducted straight into a vacuum sentinel as though space were a solid at ambient temperature,
+    /// roughly doubling a station's heat loss.
+    ///
+    /// Floors pass straight through: what lies under a floor is terrain, not air. A foundation on an
+    /// airless moon really does conduct into the regolith, and a platform over space already carries
+    /// zero conductance from its Space layer.
+    /// </summary>
+    public static float OutdoorBoundaryConductance(float solidConductance, float surfaceAreaM2, float outdoorPressureKpa, byte faceType)
+    {
+      if (faceType == FloorFaceType) return solidConductance;
+
+      float film = OutdoorFilmCoefficientWm2K * math.max(0f, surfaceAreaM2) * FilmPressureFactor(outdoorPressureKpa);
+      return SeriesConductance(solidConductance, film);
+    }
+
+    /// <summary>
+    /// Whether a region's side of a structural or radiative face is carried by its shell rather than
+    /// its gas. The shell carries it unless the region has no shell, or the face is a vessel wall and
+    /// this is the air side of it. The compute and apply jobs must make the same choice or energy is
+    /// booked to one node and taken from another, so all of them call this.
+    /// </summary>
+    public static bool UsesShellNode(float enclosingThermalCapacity, bool isAirSideOfVessel)
+    {
+      return !isAirSideOfVessel && enclosingThermalCapacity >= MinShellCapacityJK;
     }
 
     /// <summary>
@@ -301,33 +443,66 @@ namespace SolarWeb.Pneuma.MathA
     }
 
     /// <summary>
-    /// Adiabatic expansion cooling (Joules, always negative) for gas remaining in a region after
-    /// some of it has left. Mass leaving at uniform temperature carries no net enthalpy, so
+    /// Flow work (Joules) done on the gas in a region by a net change in how much of it there is —
+    /// the R*T*(nDotIn - nDotOut) term of the rigid-volume energy balance. Negative for net outflow,
+    /// positive for net inflow. Mass moving at uniform temperature carries no net enthalpy, so
     /// without this a room venting to vacuum would keep its temperature exactly; in reality the
-    /// remaining gas expands into the vacated volume and chills.
+    /// remaining gas expands into the vacated volume and chills, and gas pushed into a region
+    /// compresses and warms.
     ///
-    /// Uses T2/T1 = (n2/n1)^(gamma-1), with gamma-1 = R/(Cp-R) from the mixture Cp. The result is
-    /// expressed against the gas-only capacity so that ApplyHeat damps it against structural mass,
-    /// which is the physical behaviour: the gas cools fast, the walls resist.
+    /// The full balance for a region, which is a RIGID control volume:
+    ///
+    ///     n*Cv*dT/dt = SUM_in nDot*Cp*(Tin - T)      mixing — inflow only, CalculateAdvectiveJoules
+    ///                + R*T*(nDotIn - nDotOut)        flow work — signed, on the net, this function
+    ///                + Q                             convection, structure films, combustion
+    ///
+    /// Obtained from d(n*Cv*T)/dt = nDotIn*Cp*Tin - nDotOut*Cp*T + Q by expanding the left side with
+    /// dn/dt = nDotIn - nDotOut. The decomposition is exactly energy-conserving across a face: a
+    /// donor at Td losing nDot sees dU/dt = -nDot*Cp*Td and the recipient sees exactly +nDot*Cp*Td.
+    /// Nothing here needs a directional guard, because nothing is double-counted — the mixing term is
+    /// zero when arriving gas is already at the region's temperature, which is precisely the case
+    /// where compression heating is the whole effect.
+    ///
+    /// This term is SIGNED and applies in both directions. It was once guarded to net outflow only,
+    /// on the reading that it duplicated the inflow-only mixing term. It does not; the guard was a
+    /// workaround for a room over-heating whose real cause was upstream. SplitDetached used to draw a
+    /// doorway's gas out of a room without taking the matching volume, so the room depressurized with
+    /// no expansion cooling charged — the withdrawal happened in the graph mutator, not across a face
+    /// — and then the refill through its vent was charged full compression heating here. Every
+    /// doorway open/close cycle netted free heat, and a topology rebuild runs one per door. Fixed by
+    /// making the split volume-neutral; this term is not where it belonged. The cost of the guard was
+    /// that a room which vented and refilled at its own temperature never recovered the heat
+    /// expansion cooling took.
+    ///
+    /// Uses T2/T1 = (n2/n1)^(gamma-1) with gamma-1 = R/Cv, the exact finite-step integral of
+    /// R*T*dn/(n*Cv) — so an expand-then-recompress cycle returns to its starting temperature
+    /// exactly, where a linearization would drift. The result is expressed against the gas-only Cv
+    /// capacity so ApplyHeat's own Cv division leaves the ratio intact. The walls do not damp it
+    /// directly: they catch up with the chilled gas afterwards through their surface films, which is
+    /// the physical behaviour — the gas cools fast, the structure slowly.
     /// </summary>
-    public static float CalculateExpansionCoolingJoules(float outflowUMoles, float totalUMoles, float temperatureK, float mixtureMolarCp)
+    public static float CalculateFlowWorkJoules(float netInflowUMoles, float totalUMoles, float temperatureK, float mixtureMolarCp)
     {
-      if (outflowUMoles <= 0f || totalUMoles <= 0f) return 0f;
+      if (netInflowUMoles == 0f || totalUMoles <= 0f) return 0f;
 
       float cv = mixtureMolarCp - 8.314f;
       if (cv <= 1e-6f) return 0f;
 
-      float remaining = totalUMoles - outflowUMoles;
-      if (remaining <= 0f) return 0f;
+      // Net outflow arrives as a negative value, which reproduces the old "remaining" exactly.
+      float final = totalUMoles + netInflowUMoles;
+      if (final <= 0f) return 0f;
 
-      // Clamp the compression ratio so a region emptying almost completely in one tick cannot
-      // drive pow() toward zero and produce an unbounded temperature drop.
-      float ratio = math.clamp(remaining / totalUMoles, 0.5f, 1f);
+      // Clamp the ratio so a region emptying almost completely in one tick cannot drive pow() toward
+      // zero and produce an unbounded temperature drop. The upper bound does the same for a region
+      // being filled in one tick.
+      float ratio = math.clamp(final / totalUMoles, 0.5f, 2f);
       float gammaMinusOne = 8.314f / cv;
 
+      // Negative for ratio < 1 and positive for ratio > 1 with no special-casing, which is what
+      // makes an expand-then-recompress cycle return to its starting temperature.
       float deltaT = temperatureK * (math.pow(ratio, gammaMinusOne) - 1f);
 
-      float gasCapacity = mixtureMolarCp * (remaining / 1_000_000f);
+      float gasCapacity = cv * (final / 1_000_000f);
       return deltaT * gasCapacity;
     }
   }

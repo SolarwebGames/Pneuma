@@ -2,6 +2,15 @@ namespace SolarWeb.Pneuma.Data
 {
 	public class RegionFaceLink
 	{
+		/// <summary>
+		/// FaceType of a vessel wall — a pipe run, tank or radiator — facing the air around it. RegionA
+		/// must be the vessel and RegionB the space it sits in: the vessel's shell carries the face on
+		/// one side and that space's GAS carries it on the other, because a pipe in a room trades heat
+		/// with the room's air rather than its walls. TotalConductance is then a surface film in W/K at
+		/// one standard atmosphere. Mirrored by ThermalMath.VesselFaceType, which cannot reference this.
+		/// </summary>
+		public const byte VesselFaceType = 3;
+
 		public int RegionA;
 		public int RegionB;
 		public byte FaceType;

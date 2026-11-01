@@ -2,6 +2,7 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
+using SolarWeb.Pneuma.Constants;
 
 namespace SolarWeb.Pneuma.Jobs.Plants
 {
@@ -27,6 +28,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
 
     [ReadOnly] public NativeArray<float> RadiationAffinity;
     [ReadOnly] public NativeArray<float> ChemicalTolerance;
+    [ReadOnly] public NativeArray<float> ReactionRateUMolPerSecond;
+    [ReadOnly] public NativeArray<float> RespirationFraction;
 
     // --- Plant Groups (Input SoA) ---
     [ReadOnly] public NativeArray<int> GroupProfileIdx;
@@ -36,6 +39,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<int> GroupCountMature;
     [ReadOnly] public NativeArray<int> GroupCountGrowing;
     [ReadOnly] public NativeArray<int> GroupCountSowing;
+    [ReadOnly] public NativeArray<float> GroupSumGrowthRate;
+    [ReadOnly] public NativeArray<float> GroupSumBiomass;
 
     // --- Grid State ---
     [ReadOnly] public NativeArray<long> RegionUMoles;      // [gasId * RegionStride + regIdx]
@@ -135,9 +140,18 @@ namespace SolarWeb.Pneuma.Jobs.Plants
 
         bool isRoot = InputIsRoot[slot];
 
-        // Only enforce root constraints if the plant is in a hydroponics/pipe-connected edifice.
-        // Plants in soil (rootInReg < 0) are assumed to have their root nutrient needs satisfied.
-        if (isRoot && rootInReg < 0) continue;
+        if (isRoot)
+        {
+          // Soil: the plant is in ordinary ground, which this simulation does not model, so its
+          // root needs are taken as satisfied.
+          if (rootInReg == PlantRootRegions.Soil) continue;
+
+          // Any other negative value means the plant sits in a gas-fed grower whose input port
+          // reaches no network — it is connected to nothing and can draw nothing. Treating that
+          // as soil, which testing only for a negative index used to do, let an entirely unpiped
+          // hydroponics basin grow at full speed.
+          if (rootInReg < 0) { efficiency = 0f; break; }
+        }
 
         int targetReg = isRoot ? rootInReg : leafReg;
 
@@ -160,8 +174,22 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       GroupRadiologicalStress[index] = finalRadStress;
 
       // 3. Prepare Flux Scale for Phase 2
-      float totalBioMassActivity = (countMature * 1.0f) + (countGrowing * 0.5f) + (countSowing * 0.1f);
-      GroupFluxScale[index] = totalBioMassActivity * efficiency * 10.0f * TimeStep;
+      //
+      // Photosynthesis tracks carbon fixation, which RimWorld already computes as Plant.GrowthRate
+      // (fertility × temperature × light × haze × drought, zero when blighted or too dark), summed
+      // per group by PlantTracker. Efficiency multiplies it rather than double-counting: the
+      // sampled GrowthRate carries no atmospheric gating, because PlantTracker re-seeds every
+      // group's Efficiency to 1 before it reads GrowthRate, so both the FertilityGrid postfix and
+      // PlantNutrientGate.GrowthGate see a neutral value during the scan.
+      //
+      // Respiration is charged against standing biomass instead of growth, so it continues when
+      // the plant is not growing and an unlit group becomes a net O2 consumer. Its fraction is
+      // signed: positive for an autotroph, whose respiration reverses its declared photosynthetic
+      // reaction, and negative for a heterotroph such as a fungus, whose declared reaction is
+      // already respiratory and is reinforced rather than reversed.
+      float photosynthesis = GroupSumGrowthRate[index] * efficiency;
+      float respiration = RespirationFraction[pIdx] * GroupSumBiomass[index];
+      GroupFluxScale[index] = (photosynthesis - respiration) * ReactionRateUMolPerSecond[pIdx] * TimeStep;
     }
 
     private long GetTotalRegionUMoles(int regIdx)

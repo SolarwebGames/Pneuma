@@ -60,6 +60,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         RegionPressureKpa = State.RegionGasComposition.PressureKpa,
+        RegionTemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         RegionRoomTempDeltas = State.RegionStates.RegionRoomTempDeltas,
 
         FaceRegionA = State.RegionFaceBuffer.FaceRegionA,
@@ -67,6 +68,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceMaxPressureDeltaKpa = State.RegionFaceBuffer.FaceMaxPressureDeltaKpa,
 
         RoomWeightedPressure = State.RegionStates.RoomWeightedPressure,
+        RoomWeightedTemperature = State.RegionStates.RoomWeightedTemperature,
         RoomTotalVolume = State.RegionStates.RoomTotalVolume,
         RoomWeightedTempDelta = State.RegionStates.RoomWeightedTempDelta,
         RoomMinPressureRating = State.RegionStates.RoomMinPressureRating,

@@ -1,46 +1,86 @@
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
-using Unity.Mathematics;
+
+using SolarWeb.Pneuma.MathA;
 
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
+  /// <summary>
+  /// Applies each static region's share of solid conduction (ComputeEnclosingFaceThermalFlux) and
+  /// radiation (ComputeFaceRadiativeFlux) to the node that carries it — the shell, or the gas where the
+  /// region has no shell or is the air side of a vessel wall. The choice is
+  /// <see cref="ThermalMath.UsesShellNode"/>, the same one the compute jobs made, so what one side
+  /// loses the other gains.
+  ///
+  /// Each region writes only its own slots, so regions apply in parallel. No clamp on a region's total:
+  /// conservation rests on both sides reading the same per-face value, and truncating one side's sum
+  /// would leave the other applying the full amount.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ApplyEnclosingFaceThermalFlux : IJobParallelForDefer
   {
     [ReadOnly] public NativeArray<int> RegionFaceOffsets, RegionFaceCounts, RegionFaceIndices;
     [ReadOnly] public NativeArray<int> FaceRegionA;
+    [ReadOnly] public NativeArray<byte> FaceType;
 
     [ReadOnly] public NativeArray<float> EnclosingFaceThermalFlux;
+    [ReadOnly] public NativeArray<float> FaceRadiativeFlux;
+
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+    [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
 
     public NativeArray<float> EnclosingTemperatureK;
+    public NativeArray<float> TemperatureK;
+
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
     public int SentinelIndex;
 
     public void Execute(int index)
     {
       int simIdx = ActiveRegionIndices[index];
-      if (simIdx < 0 || simIdx == SentinelIndex) return;
+      if (simIdx < 0 || simIdx >= SentinelIndex) return;
 
       int offset = RegionFaceOffsets[simIdx];
       int count = RegionFaceCounts[simIdx];
 
-      float totalJoulesNet = 0;
+      float shellCapacity = EnclosingThermalCapacity[simIdx];
+      bool radiatesFromShell = ThermalMath.UsesShellNode(shellCapacity, false);
+
+      float shellJoules = 0f;
+      float gasJoules = 0f;
 
       for (int i = 0; i < count; i++)
       {
         int fIdx = RegionFaceIndices[offset + i];
-        float direction = (FaceRegionA[fIdx] == simIdx) ? -1.0f : 1.0f;
-        totalJoulesNet += EnclosingFaceThermalFlux[fIdx] * direction;
+        bool isA = FaceRegionA[fIdx] == simIdx;
+        float direction = isA ? -1f : 1f;
+
+        float solid = EnclosingFaceThermalFlux[fIdx] * direction;
+        float radiative = FaceRadiativeFlux[fIdx] * direction;
+
+        bool airSide = !isA && FaceType[fIdx] == ThermalMath.VesselFaceType;
+        if (ThermalMath.UsesShellNode(shellCapacity, airSide)) shellJoules += solid;
+        else gasJoules += solid;
+
+        if (radiatesFromShell) shellJoules += radiative;
+        else gasJoules += radiative;
       }
 
-      float structCapacity = EnclosingThermalCapacity[simIdx];
-
-      if (structCapacity > 1e-6f)
+      if (shellJoules != 0f)
       {
-        float deltaT = totalJoulesNet / structCapacity;
-        EnclosingTemperatureK[simIdx] = math.max(1f, EnclosingTemperatureK[simIdx] + deltaT);
+        float shellTemp = EnclosingTemperatureK[simIdx];
+        ThermalMath.ApplyStructureHeat(ref shellTemp, shellCapacity, shellJoules);
+        EnclosingTemperatureK[simIdx] = shellTemp;
+      }
+
+      if (gasJoules != 0f)
+      {
+        float gasTemp = TemperatureK[simIdx];
+        ThermalMath.ApplyHeat(ref gasTemp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], gasJoules);
+        TemperatureK[simIdx] = gasTemp;
       }
     }
   }

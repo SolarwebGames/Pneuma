@@ -7,20 +7,34 @@ using SolarWeb.Pneuma.MathA;
 
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
+  /// <summary>
+  /// Thermal radiation across a face, P = ε·σ·A·(T_A⁴ − T_B⁴).
+  ///
+  /// Radiation leaves from surfaces, so each side radiates at its structural shell temperature — the
+  /// roof, floor or wall skin — not at its air temperature. A region with no shell (a doorway, a bare
+  /// test region) falls back to its gas; see <see cref="ThermalMath.UsesShellNode"/>. The sentinel is
+  /// the outdoor radiative sink at ambient temperature: 198 K for the space biome, which stands in for
+  /// a low-orbit environment with the planet's infrared in view rather than 3 K deep space.
+  ///
+  /// ε is the true emissivity of the exposed surface. Insulation is not folded into it: its resistance
+  /// appears as low conductance between the shell and the rooms it bounds. Against vacuum this is the
+  /// only path out, because solid conduction to the sentinel has no gas on the far side to leave on.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ComputeFaceRadiativeFlux : IJobParallelFor
   {
-    [ReadOnly] public NativeArray<float> TemperatureK;
-    [ReadOnly] public NativeArray<int> FaceRegionA, FaceRegionB;
-    [ReadOnly] public NativeArray<float> FaceRadiativeConductivity;
-    [ReadOnly] public NativeArray<float> FaceSurfaceArea;
+    private const float StefanBoltzmann = 5.670374419e-8f;
 
+    [ReadOnly] public NativeArray<float> TemperatureK;
+    [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
+    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
-    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
-    [ReadOnly] public NativeArray<float> InternalMassThermalCapacity;
-    [ReadOnly] public NativeArray<int> RegionToRoomIndex;
+
+    [ReadOnly] public NativeArray<int> FaceRegionA, FaceRegionB;
+    [ReadOnly] public NativeArray<float> FaceRadiativeConductivity;
+    [ReadOnly] public NativeArray<float> FaceSurfaceArea;
 
     public float TimeStep;
     public int SentinelRegionIndex;
@@ -32,55 +46,51 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       int iA = FaceRegionA[fIdx];
       int iB = FaceRegionB[fIdx];
 
-      if (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
-      {
-        FaceRadiativeFlux[fIdx] = 0f;
-        return;
-      }
-
       float epsilon = FaceRadiativeConductivity[fIdx];
-      if (epsilon <= 0f)
+      float area = FaceSurfaceArea[fIdx];
+
+      if (iA < 0 || iB < 0 || iA > SentinelRegionIndex || iB > SentinelRegionIndex
+          || (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
+          || epsilon <= 0f || area <= 0f)
       {
         FaceRadiativeFlux[fIdx] = 0f;
         return;
       }
 
-      float tA = TemperatureK[iA];
-      float tB = TemperatureK[iB];
+      ResolveNode(iA, out float tA, out float capA);
+      ResolveNode(iB, out float tB, out float capB);
 
-      // Stefan-Boltzmann law: P = epsilon * sigma * A * (T_A^4 - T_B^4)
       float tA4 = tA * tA * tA * tA;
       float tB4 = tB * tB * tB * tB;
-      float flux = epsilon * 5.670374419e-8f * FaceSurfaceArea[fIdx] * (tA4 - tB4) * TimeStep;
+      float flux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep;
 
-      if (MixtureMolarCp.IsCreated && TotalUMoles.IsCreated && RegionVolumes.IsCreated)
+      bool aIsSentinel = iA == SentinelRegionIndex;
+      bool bIsSentinel = iB == SentinelRegionIndex;
+      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+
+      FaceRadiativeFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
+    }
+
+    /// <summary>Temperature and capacity of the surface a region radiates from.</summary>
+    private void ResolveNode(int region, out float temperatureK, out float capacity)
+    {
+      if (region == SentinelRegionIndex)
       {
-        // Only the true sentinel is an infinite reservoir. Virtual holder/pipe regions
-        // have no RimWorld room (RegionToRoomIndex == -1) but are finite-capacity regions
-        // that must still radiate to the outdoor sentinel — do not treat them as sentinels.
-        bool aIsSentinel = (iA == SentinelRegionIndex || iA < 0);
-        bool bIsSentinel = (iB == SentinelRegionIndex || iB < 0);
-
-        float capA = 0f;
-        float capB = 0f;
-
-        if (!aIsSentinel && iA >= 0 && iA < MixtureMolarCp.Length)
-        {
-          float structCapA = (EnclosingThermalCapacity.IsCreated && iA < EnclosingThermalCapacity.Length) ? (EnclosingThermalCapacity[iA] + InternalMassThermalCapacity[iA]) : 0f;
-          capA = ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA, structCapA);
-        }
-
-        if (!bIsSentinel && iB >= 0 && iB < MixtureMolarCp.Length)
-        {
-          float structCapB = (EnclosingThermalCapacity.IsCreated && iB < EnclosingThermalCapacity.Length) ? (EnclosingThermalCapacity[iB] + InternalMassThermalCapacity[iB]) : 0f;
-          capB = ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB, structCapB);
-        }
-
-        float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
-        flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
+        temperatureK = TemperatureK[region];
+        capacity = 0f; // Unused: CalculateMaxEquilibriumFlux treats the sentinel as unbounded.
+        return;
       }
 
-      FaceRadiativeFlux[fIdx] = flux;
+      if (ThermalMath.UsesShellNode(EnclosingThermalCapacity[region], false))
+      {
+        temperatureK = EnclosingTemperatureK[region];
+        capacity = ThermalMath.GetStructureThermalCapacity(EnclosingThermalCapacity[region], temperatureK);
+        return;
+      }
+
+      temperatureK = TemperatureK[region];
+      capacity = ThermalMath.GetRegionThermalCapacity(
+          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK);
     }
   }
 }

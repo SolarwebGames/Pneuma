@@ -2,15 +2,32 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
 
+using SolarWeb.Pneuma.MathA;
+
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
+  /// <summary>
+  /// Surface-film heat exchange between a region's gas and its two structural nodes: the shell (roof,
+  /// floor, walls) and the internal mass (buildings standing in the room).
+  ///
+  /// The conductances are films at one standard atmosphere, built from real exposed areas by
+  /// RegionStructureAggregator (and set directly for pipe and tank interiors). They are scaled here by
+  /// <see cref="ThermalMath.FilmPressureFactor"/>, because a film is carried by the gas: in a vented
+  /// room it falls to zero and the walls and furniture keep their heat instead of pouring it into a
+  /// few moles of residual gas.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ComputeStructureAndMassGasThermalExchange : IJobParallelForDefer
   {
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> InternalMassTemperatureK;
     [ReadOnly] public NativeArray<float> TemperatureK;
+    [ReadOnly] public NativeArray<float> PressureKpa;
+
+    /// <summary>Shell film conductance, W/K at one standard atmosphere.</summary>
     [ReadOnly] public NativeArray<float> EnclosingThermalConductance;
+
+    /// <summary>Internal-mass film conductance, W/K at one standard atmosphere.</summary>
     [ReadOnly] public NativeArray<float> InternalMassThermalConductance;
 
     public float TimeStep;
@@ -33,13 +50,13 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         return;
       }
 
-      float eConductance = EnclosingThermalConductance[rIdx];
-      float eDT = EnclosingTemperatureK[rIdx] - TemperatureK[rIdx];
-      EnclosingGasHeatFlux[rIdx] = eConductance * eDT * TimeStep;
+      float film = ThermalMath.FilmPressureFactor(PressureKpa[rIdx]);
 
-      float iConductance = InternalMassThermalConductance[rIdx];
+      float eDT = EnclosingTemperatureK[rIdx] - TemperatureK[rIdx];
+      EnclosingGasHeatFlux[rIdx] = EnclosingThermalConductance[rIdx] * film * eDT * TimeStep;
+
       float iDT = InternalMassTemperatureK[rIdx] - TemperatureK[rIdx];
-      InternalMassGasHeatFlux[rIdx] = iConductance * iDT * TimeStep;
+      InternalMassGasHeatFlux[rIdx] = InternalMassThermalConductance[rIdx] * film * iDT * TimeStep;
     }
   }
 }

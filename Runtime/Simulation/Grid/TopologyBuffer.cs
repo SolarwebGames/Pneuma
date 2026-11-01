@@ -7,8 +7,16 @@ namespace SolarWeb.Pneuma.Grid
 {
   public class TopologyBuffer : IDisposable
   {
+    /// <summary>
+    /// Solid conductance (W/K) straight across each cell's building, k·A/t over one 2.5 m² cell side.
+    /// Link walks sum its reciprocal in series; a cell with no solid in it breaks the path.
+    /// </summary>
     public NativeArray<float> CellThermalConductivity;
+
+    /// <summary>Heat capacity (J/K) of the buildings in each cell — a wall's mass, or a room's furniture.</summary>
     public NativeArray<float> CellThermalCapacity;
+
+    /// <summary>Film conductance (W/K at one atmosphere) between each cell's buildings and the air around them.</summary>
     public NativeArray<float> CellStructuralConductance;
     public NativeArray<float> CellGasPermeability;
     public NativeArray<float> CellFlowArea;
@@ -21,8 +29,12 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<byte> CellFlags; // bit0=isBarrier, bit2=hasBuilding, bit3=isSimulated
 
     public NativeArray<float> CellTopPermeability;
+
+    /// <summary>Solid conductance (W/K) through the roof slab over each cell.</summary>
     public NativeArray<float> CellTopConductivity;
     public NativeArray<float> CellBottomPermeability;
+
+    /// <summary>Solid conductance (W/K) through the floor slab under each cell, down into whatever supports it.</summary>
     public NativeArray<float> CellBottomConductivity;
 
     /// <summary>
@@ -32,6 +44,16 @@ namespace SolarWeb.Pneuma.Grid
     /// </summary>
     public NativeArray<float> CellTopRadiativeConductivity;
     public NativeArray<float> CellBottomRadiativeConductivity;
+
+    /// <summary>Heat capacity (J/K) of the roof and floor slabs over and under each cell — the bulk of a room's shell.</summary>
+    public NativeArray<float> CellTopCapacity;
+    public NativeArray<float> CellBottomCapacity;
+
+    /// <summary>
+    /// Emissivity of the building filling each cell. A wall radiates from its outer face when a
+    /// horizontal face's link walk ends outdoors, so its material decides how fast it sheds heat there.
+    /// </summary>
+    public NativeArray<float> CellRadiativeConductivity;
 
     public NativeArray<int> FaceLinkOffsets;
     public NativeArray<int> FaceLinkCounts;
@@ -59,6 +81,9 @@ namespace SolarWeb.Pneuma.Grid
       CellBottomConductivity.Resize(worldCellCount);
       CellTopRadiativeConductivity.Resize(worldCellCount);
       CellBottomRadiativeConductivity.Resize(worldCellCount);
+      CellTopCapacity.Resize(worldCellCount);
+      CellBottomCapacity.Resize(worldCellCount);
+      CellRadiativeConductivity.Resize(worldCellCount);
 
       FaceLinkOffsets.Resize(faceStride);
       FaceLinkCounts.Resize(faceStride);
@@ -87,6 +112,9 @@ namespace SolarWeb.Pneuma.Grid
       CellBottomConductivity.SafeDispose();
       CellTopRadiativeConductivity.SafeDispose();
       CellBottomRadiativeConductivity.SafeDispose();
+      CellTopCapacity.SafeDispose();
+      CellBottomCapacity.SafeDispose();
+      CellRadiativeConductivity.SafeDispose();
 
       FaceLinkOffsets.SafeDispose();
       FaceLinkCounts.SafeDispose();

@@ -19,6 +19,18 @@ namespace SolarWeb.Pneuma.Grid
 
     // --- Room Aggregation Buffers (Aggregated from regions in a job) ---
     public NativeArray<float> RoomWeightedPressure;
+
+    /// <summary>
+    /// Sum of TemperatureK * volume over every region belonging to the room. Divide by
+    /// <see cref="RoomTotalVolume"/> for the room's mean temperature.
+    ///
+    /// Accumulated in the same loop as RoomTotalVolume so the two always cover the same set of
+    /// regions. They used to be computed apart — the volume here over every region including the
+    /// dynamic pool, the temperature by a caller-side scan over static regions only — so every cell
+    /// split into a dynamic region put its volume in the denominator and nothing in the numerator,
+    /// pulling the reported room temperature toward absolute zero.
+    /// </summary>
+    public NativeArray<float> RoomWeightedTemperature;
     public NativeArray<float> RoomTotalVolume;
     public NativeArray<float> RoomWeightedTempDelta;
     public NativeArray<float> RoomMinPressureRating;
@@ -47,6 +59,7 @@ namespace SolarWeb.Pneuma.Grid
       RegionRoomTempDeltas.Resize(regionStride);
 
       RoomWeightedPressure.Resize(512);
+      RoomWeightedTemperature.Resize(512);
       RoomTotalVolume.Resize(512);
       RoomWeightedTempDelta.Resize(512);
       RoomMinPressureRating.Resize(512);
@@ -72,6 +85,7 @@ namespace SolarWeb.Pneuma.Grid
       RegionRoomTempDeltas.SafeDispose();
 
       RoomWeightedPressure.SafeDispose();
+      RoomWeightedTemperature.SafeDispose();
       RoomTotalVolume.SafeDispose();
       RoomWeightedTempDelta.SafeDispose();
       RoomMinPressureRating.SafeDispose();

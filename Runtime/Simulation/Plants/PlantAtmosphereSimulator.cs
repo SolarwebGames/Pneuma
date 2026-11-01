@@ -46,6 +46,8 @@ namespace SolarWeb.Pneuma.Simulation
 
         RadiationAffinity = registry.RadiationAffinity,
         ChemicalTolerance = registry.ChemicalTolerance,
+        ReactionRateUMolPerSecond = registry.ReactionRateUMolPerSecond,
+        RespirationFraction = registry.RespirationFraction,
 
         GroupProfileIdx = population.ProfileIdx.AsArray(),
         GroupLeafRegionIdx = population.LeafRegionIdx.AsArray(),
@@ -54,6 +56,8 @@ namespace SolarWeb.Pneuma.Simulation
         GroupCountMature = population.CountMature.AsArray(),
         GroupCountGrowing = population.CountGrowing.AsArray(),
         GroupCountSowing = population.CountSowing.AsArray(),
+        GroupSumGrowthRate = population.SumGrowthRate.AsArray(),
+        GroupSumBiomass = population.SumBiomass.AsArray(),
 
         GroupEfficiency = plantStates.Efficiency.AsArray(),
         GroupChemicalStress = plantStates.ChemicalStress.AsArray(),
@@ -89,10 +93,21 @@ namespace SolarWeb.Pneuma.Simulation
         GroupRootOutRegionIdx = population.RootOutRegionIdx.AsArray(),
 
         GroupFluxScale = groupFluxScales,
-        FluxAccumulator = state.RegionGasComposition.RegionNetFlux
+        FluxAccumulator = state.RegionGasComposition.PlantNetFlux
       };
 
-      return accJob.Schedule(state.GasCount, 1, evalHandle);
+      var accHandle = accJob.Schedule(state.GasCount, 1, evalHandle);
+
+      var applyJob = new ApplyPlantFlux
+      {
+        RegionStride = state.RegionStride,
+        SentinelRegionIndex = state.SentinelRegionIndex,
+
+        PlantNetFlux = state.RegionGasComposition.PlantNetFlux,
+        RegionUMoles = state.RegionGasComposition.uMoles
+      };
+
+      return applyJob.Schedule(state.GasCount, 1, accHandle);
     }
   }
 }

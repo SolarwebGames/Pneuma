@@ -7,6 +7,12 @@ using SolarWeb.Pneuma.MathA;
 
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
+  /// <summary>
+  /// Applies the surface-film exchange from ComputeStructureAndMassGasThermalExchange: each structural
+  /// node gives up exactly what the gas receives. Every node is divided by its own capacity — the gas by
+  /// the gas alone — and each exchange is clamped to the equilibrium of the pair so a small gas volume
+  /// against massive walls cannot overshoot.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ApplyStructureAndMassGasThermalExchange : IJobParallelForDefer
   {
@@ -34,21 +40,16 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       float iFlux = InternalMassGasHeatFlux[rIdx];
       if (math.abs(eFlux) < 1e-10f && math.abs(iFlux) < 1e-10f) return;
 
-      // Calculate gas capacity
-      float moles = TotalUMoles[rIdx] / 1_000_000f;
-      float vacuumCap = (RegionVolumes[rIdx] / 2.5f) * 30f;
-      float structCap = EnclosingThermalCapacity[rIdx] + InternalMassThermalCapacity[rIdx];
-      float floorCap = math.max(vacuumCap, structCap);
-      float gasCap = (MixtureMolarCp[rIdx] * moles + floorCap)
-                      * AtmosphereCalc.GetTemperatureCapacityFactor(TemperatureK[rIdx]);
+      float currentGasTemp = TemperatureK[rIdx];
+      float gasCap = ThermalMath.GetRegionThermalCapacity(
+          (float)TotalUMoles[rIdx], RegionVolumes[rIdx], MixtureMolarCp[rIdx], currentGasTemp);
 
       if (gasCap <= 1e-6f) return;
 
       float totalActualFlux = 0f;
-      float currentGasTemp = TemperatureK[rIdx];
 
-      // 1. Process Enclosing Structure
-      float eCap = EnclosingThermalCapacity[rIdx];
+      // 1. Enclosing structure. Flux is positive into the gas.
+      float eCap = ThermalMath.GetStructureThermalCapacity(EnclosingThermalCapacity[rIdx], EnclosingTemperatureK[rIdx]);
       if (eCap > 1e-6f && math.abs(eFlux) > 1e-10f)
       {
         float dT = EnclosingTemperatureK[rIdx] - currentGasTemp;
@@ -58,14 +59,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float oldTemp = EnclosingTemperatureK[rIdx];
         float newTemp = math.max(1f, oldTemp - eFlux / eCap);
         EnclosingTemperatureK[rIdx] = newTemp;
-        
+
         float actualFlux = -(newTemp - oldTemp) * eCap;
         totalActualFlux += actualFlux;
         currentGasTemp += actualFlux / gasCap;
       }
 
-      // 2. Process Internal Mass
-      float iCap = InternalMassThermalCapacity[rIdx];
+      // 2. Internal mass, against the gas temperature the shell exchange just left.
+      float iCap = ThermalMath.GetStructureThermalCapacity(InternalMassThermalCapacity[rIdx], InternalMassTemperatureK[rIdx]);
       if (iCap > 1e-6f && math.abs(iFlux) > 1e-10f)
       {
         float dT = InternalMassTemperatureK[rIdx] - currentGasTemp;
@@ -80,7 +81,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         totalActualFlux += actualFlux;
       }
 
-      // 3. Final Gas Temperature Update
+      // 3. Gas receives exactly what the structure gave up.
       TemperatureK[rIdx] = math.max(1f, TemperatureK[rIdx] + totalActualFlux / gasCap);
     }
   }

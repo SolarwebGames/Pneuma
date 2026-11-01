@@ -15,9 +15,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> FaceTotalGasFlux;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<long> PreviousLiquidUMoles;
+    [ReadOnly] public NativeArray<long> PreviousSolidUMoles;
 
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingGasDelta;
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingLiquidDelta;
+    [NativeDisableParallelForRestriction] public NativeArray<long> PendingSolidDelta;
 
     /// <summary>
     /// Signed micromoles crossing the open boundary this tick, indexed by gas. Positive means gas
@@ -40,6 +42,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       long* pGasDelta = (long*)PendingGasDelta.GetUnsafePtr();
       long* pLiqDelta = (long*)PendingLiquidDelta.GetUnsafePtr();
+      long* pSolDelta = (long*)PendingSolidDelta.GetUnsafePtr();
 
       for (int fIdx = 0; fIdx < FaceCount; fIdx++)
       {
@@ -94,7 +97,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
               double fracMoved = math.min(1.0, math.abs(totalFlux) / (double)srcTotal);
               for (int lg = 0; lg < GasCount; lg++)
               {
-                long srcLiquid = PreviousLiquidUMoles[(lg * RegionStride) + srcIdx];
+                int srcSlot = (lg * RegionStride) + srcIdx;
+                int dstSlot = (lg * RegionStride) + dstIdx;
+
+                long srcLiquid = PreviousLiquidUMoles[srcSlot];
                 if (srcLiquid > 0)
                 {
                   long liqToMove = (long)math.round(srcLiquid * fracMoved);
@@ -102,9 +108,29 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
                   {
                     // Same open-boundary rule as the gas delta above.
                     if (srcIdx != SentinelIndex)
-                      Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + srcIdx], -liqToMove);
+                      Interlocked.Add(ref pLiqDelta[srcSlot], -liqToMove);
                     if (dstIdx != SentinelIndex)
-                      Interlocked.Add(ref pLiqDelta[(lg * RegionStride) + dstIdx], liqToMove);
+                      Interlocked.Add(ref pLiqDelta[dstSlot], liqToMove);
+                  }
+                }
+
+                // Solids ride the same bulk flow as liquids: a condensed phase suspended in
+                // moving gas is carried with it as aerosol or slurry. Nothing in the simulation
+                // used to write a nonzero PendingSolidDelta — ApplyConservativeRegionFlux read it
+                // and cleared it, but no producer existed — so any
+                // species that froze became permanently immobile wherever it happened to be. A
+                // nutrient tank dispensing KCl (melting point 1043 K, therefore solid at station
+                // temperature) could never deliver it to the pipe network at all.
+                long srcSolid = PreviousSolidUMoles[srcSlot];
+                if (srcSolid > 0)
+                {
+                  long solToMove = (long)math.round(srcSolid * fracMoved);
+                  if (solToMove > 0)
+                  {
+                    if (srcIdx != SentinelIndex)
+                      Interlocked.Add(ref pSolDelta[srcSlot], -solToMove);
+                    if (dstIdx != SentinelIndex)
+                      Interlocked.Add(ref pSolDelta[dstSlot], solToMove);
                   }
                 }
               }

@@ -21,7 +21,7 @@ namespace SolarWeb.Pneuma.Simulation
     {
       // Sync + precompute in one fused pass — totals/pressure/activity and all derived
       // physics (SpeedOfSound, TFactor, MolarFractions, etc.) streamed together.
-      var syncHandle = new SyncAndPrecomputeRegions
+      var syncJob = new SyncAndPrecomputeRegions
       {
         uMoles = State.RegionGasComposition.uMoles,
         GasMolarMassesScaled = manager.GasRegistry.GasData.MolarMassScaled,
@@ -57,7 +57,18 @@ namespace SolarWeb.Pneuma.Simulation
         PressureDirtyThreshold = 0.001f,
         TemperatureDirtyThreshold = 0.5f,
         HysteresisTicks = 5,
-      }.ScheduleBatch(State.SentinelRegionIndex + 1, SyncAndPrecomputeRegions.MaxBatch, dependency);
+      };
+
+      // Only regions that can hold gas: static + live dynamic slots. Slots above the high-water mark
+      // are free and were reset when released, so re-syncing them every tick was pure waste.
+      var liveHandle = syncJob.ScheduleBatch(State.LiveRegionEnd, SyncAndPrecomputeRegions.MaxBatch, dependency);
+
+      // The sentinel sits past the unused pool tail and must still be synced every tick —
+      // SyncSentinelPhysics relies on this job to derive its SpeedOfSound/TFactor/InvVolConst.
+      // Chained rather than parallel so the two writers never overlap on the same arrays.
+      var sentinelJob = syncJob;
+      sentinelJob.IndexOffset = State.SentinelRegionIndex;
+      var syncHandle = sentinelJob.ScheduleBatch(1, 1, liveHandle);
 
       // Snapshot liquid + solid condensable rows only (non-condensable rows are always zero).
       var snapshotHandle = new CopyPhaseSnapshots

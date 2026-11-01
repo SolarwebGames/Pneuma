@@ -40,9 +40,18 @@ namespace SolarWeb.Pneuma.Simulation
 
 		/// <summary>
 		/// When true, every simulation step completes its job immediately before the next is scheduled.
-		/// Useful for per-job performance profiling. Toggle off for production.
+		/// Useful for per-job performance profiling and required for TickCrashTracer to name the
+		/// crashing job. Heavy; hosts should turn it off for production (Kalyphos ties it to its
+		/// crash logging setting).
 		/// </summary>
 		public static bool SequentialMode = true;
+
+		/// <summary>
+		/// When true, the transport mass ledger checks every tick that the diffusion pipeline conserves
+		/// gas. Costs two full region sums and a mid-tick sync point, so hosts should leave it off
+		/// outside leak debugging (Kalyphos ties it to a mod setting).
+		/// </summary>
+		public static bool TransportMassLedgerEnabled = false;
 
 		// Specialized Simulators
 		public AtmosphereMaintenance Maintenance { get; private set; } = null!;
@@ -124,7 +133,7 @@ namespace SolarWeb.Pneuma.Simulation
 
 		/// <summary>
 		/// Running total of gas micromoles held by real regions, captured before the transport
-		/// pipeline runs. Only meaningful inside a tick, and only in DEBUG builds.
+		/// pipeline runs. Only meaningful inside a tick, and only when <see cref="TransportMassLedgerEnabled"/>.
 		/// </summary>
 		private long debugTransportMolesBefore;
 
@@ -149,21 +158,65 @@ namespace SolarWeb.Pneuma.Simulation
 		}
 
 		/// <summary>
-		/// Opens the transport mass-conservation window. Pairs with
-		/// <see cref="DebugEndTransportMassLedger"/>.
+		/// Zeroes the per-tick boundary flux accumulator. Always runs: the gas readout and tests read
+		/// <c>BoundaryFluxUMoles</c> as this tick's value whether or not the ledger is enabled.
 		/// </summary>
-		[System.Diagnostics.Conditional("DEBUG")]
-		private void DebugBeginTransportMassLedger()
+		private void ResetBoundaryFlux()
 		{
 			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
 			if (boundary.IsCreated)
 				for (int g = 0; g < boundary.Length; g++) boundary[g] = 0;
+		}
 
+		/// <summary>
+		/// Opt-in check (<see cref="TransportMassLedgerEnabled"/>) of the invariant that replaced the
+		/// per-tick clear pass: ApplyConservativeRegionFlux zeroes every pending delta it consumes, so
+		/// all three pending buffers must be zero before accumulation starts. A nonzero slot means some
+		/// writer booked a delta on a region outside the applied range (at or above LiveRegionEnd) —
+		/// it is logged and cleared so it cannot be applied late.
+		/// </summary>
+		private void DebugValidatePendingDeltasClear()
+		{
+			if (!TransportMassLedgerEnabled) return;
+
+			int stale = CountAndClearNonZero(State.RegionGasComposition.PendinguMolesDelta)
+			          + CountAndClearNonZero(State.LiquidComposition.PendinguMolesDelta)
+			          + CountAndClearNonZero(State.SolidComposition.PendinguMolesDelta);
+
+			if (stale > 0)
+			{
+				Logging.PneumaLog.Error(
+					$"[Pneuma] {stale} pending flux delta slot(s) were nonzero before accumulation. A delta " +
+					$"was booked on a region outside the ApplyConservativeRegionFlux range " +
+					$"(LiveRegionEnd={State.LiveRegionEnd}). SimTick={SimulationTick}.");
+			}
+		}
+
+		private static int CountAndClearNonZero(NativeArray<long> buffer)
+		{
+			if (!buffer.IsCreated) return 0;
+			int count = 0;
+			for (int i = 0; i < buffer.Length; i++)
+			{
+				if (buffer[i] == 0) continue;
+				buffer[i] = 0;
+				count++;
+			}
+			return count;
+		}
+
+		/// <summary>
+		/// Opens the transport mass-conservation window. Pairs with
+		/// <see cref="DebugEndTransportMassLedger"/>.
+		/// </summary>
+		private void DebugBeginTransportMassLedger()
+		{
+			if (!TransportMassLedgerEnabled) return;
 			debugTransportMolesBefore = DebugSumRealRegionMoles();
 		}
 
 		/// <summary>
-		/// DEBUG-only invariant: across the transport pipeline (diffusion → sum → accumulate →
+		/// Opt-in invariant (<see cref="TransportMassLedgerEnabled"/>): across the transport pipeline (diffusion → sum → accumulate →
 		/// apply) the only legitimate change to total gas is what crossed an open boundary. No
 		/// chemistry runs in that window — combustion, phase transitions and metabolism all come
 		/// later in the tick — so the balance closes exactly and needs no reaction model.
@@ -175,11 +228,11 @@ namespace SolarWeb.Pneuma.Simulation
 		/// </summary>
 		/// <param name="transportDone">
 		/// Handle for the last transport job. Completed here rather than at the call site so the
-		/// sync point disappears along with the rest of this method in release builds.
+		/// sync point disappears along with the rest of this method when the ledger is disabled.
 		/// </param>
-		[System.Diagnostics.Conditional("DEBUG")]
 		private void DebugEndTransportMassLedger(JobHandle transportDone)
 		{
+			if (!TransportMassLedgerEnabled) return;
 			transportDone.Complete();
 
 			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
@@ -198,8 +251,8 @@ namespace SolarWeb.Pneuma.Simulation
 					$"before={debugTransportMolesBefore} crossedBoundary={crossed} " +
 					$"expected={expected} actual={after} drift={after - expected} uMol. " +
 					$"Gas was created or destroyed by the transport pipeline outside the open " +
-					$"boundary — check for a per-species condition in ComputeRegionGasDiffusion, " +
-					$"which is IJobParallelFor over gases and where any per-gas branch breaks the " +
+					$"boundary — check for a per-species condition in ComputeRegionGasDiffusion's " +
+					$"per-gas loop, where any per-gas branch breaks the " +
 					$"sum_g(fracA-fracB)=0 cancellation that makes counterflow mass-neutral. " +
 					$"SimTick={SimulationTick}.");
 			}
@@ -222,8 +275,8 @@ namespace SolarWeb.Pneuma.Simulation
 			st.RegionGasComposition.TotalUMoles[sent] = ambTotal;
 
 			// Derived physics (SpeedOfSound, TFactor, InvVolConst) is deliberately NOT written here.
-			// SyncAndPrecomputeRegions is scheduled over SentinelRegionIndex + 1 — inclusive of the
-			// sentinel — and force-marks it dirty, so it recomputes all three from the values above
+			// SyncAndPrecomputeRegions always syncs the sentinel (as its own batch after the live
+			// region range) and force-marks it dirty, so it recomputes all three from the values above
 			// before the only consumer (PrecomputeFacePhysics) runs. Writing them here was dead, and
 			// worse, silently disagreed: TFactor was set to T/P (~27000 in vacuum) where the job
 			// computes the dimensionless (T/T_ambient)^0.75, which for the sentinel is exactly 1.0
@@ -274,6 +327,7 @@ namespace SolarWeb.Pneuma.Simulation
 					CellFlowDirX = State.TopologyBuffer.CellFlowDirX,
 					CellFlowDirZ = State.TopologyBuffer.CellFlowDirZ,
 					CellFlags = State.TopologyBuffer.CellFlags,
+					CellRadiativeConductivity = State.TopologyBuffer.CellRadiativeConductivity,
 
 					CellTopPermeability = State.TopologyBuffer.CellTopPermeability,
 					CellTopConductivity = State.TopologyBuffer.CellTopConductivity,
@@ -324,6 +378,10 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Zero out debug flux buffer
 			State.RegionGasComposition.RegionNetFlux.Clear();
+
+			// Plant exchange is staged and applied within Phase 3 but is left in place afterwards so
+			// the readouts and the mass audit can attribute it separately from transport.
+			State.RegionGasComposition.PlantNetFlux.Clear();
 
 			// Populate sentinel physics slot so diffusion jobs can treat it as a boundary condition.
 			SyncSentinelPhysics();
@@ -386,8 +444,11 @@ namespace SolarWeb.Pneuma.Simulation
 			// Branch B: Region + Dynamic Diffusion (after both precompute jobs)
 			var precomputeDone = JobHandle.CombineDependencies(staticFaceHandle, dynamicFaceHandle);
 
+			// Boundary flux is a per-tick value read by the gas readout, so it resets every tick.
+			ResetBoundaryFlux();
+
 			// Opens the transport mass-conservation window; closed after the conservative flux
-			// pipeline below. DEBUG-only, and the sum is one pass over an array already in cache.
+			// pipeline below. No-op unless TransportMassLedgerEnabled.
 			DebugBeginTransportMassLedger();
 
 			Trace("RegionGasDiffusion");
@@ -406,11 +467,10 @@ namespace SolarWeb.Pneuma.Simulation
 			sumDynamicHandle = Complete_SumDynamicFlux(sumDynamicHandle);
 
 			// --- CONSERVATIVE GAS FLUX PIPELINE ---
-			// 1. Clear accumulation buffers
-			Trace("ClearDeltas");
-			var clearHandle = RegionDiffusion.DoClearDeltas(
-					JobHandle.CombineDependencies(sumRegionHandle, sumDynamicHandle));
-			clearHandle = Complete_ApplyRegionGasFlux(clearHandle); // Reusing completion method name for simplicity
+			// 1. No clear pass: ApplyConservativeRegionFlux zeroes each pending delta as it consumes
+			//    it, so the buffers are already clean here. Verified when the mass ledger is enabled.
+			DebugValidatePendingDeltasClear();
+			var clearHandle = JobHandle.CombineDependencies(sumRegionHandle, sumDynamicHandle);
 
 			// 2. Accumulate static faces
 			Trace("AccumulateStaticFlux");
@@ -429,6 +489,7 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Closes the transport window. Everything after this point (combustion, phase change,
 			// metabolism) legitimately changes mole counts, so the invariant must end here.
+			// No-op (and no sync point) unless TransportMassLedgerEnabled.
 			DebugEndTransportMassLedger(finalApplyHandle);
 
 			// Conductive thermal flux — dynamic must run after static (same TemperatureK array).
@@ -450,8 +511,16 @@ namespace SolarWeb.Pneuma.Simulation
 			var dynamicAdvectiveHandle = DynamicDiffusion.DoAdvectiveThermal(timeStep, regionAdvectiveHandle);
 			dynamicAdvectiveHandle = Complete_DynamicAdvectiveThermal(dynamicAdvectiveHandle);
 
+			// Solid conduction and radiation through structure — dynamic after static, same array rule.
+			Trace("RegionSolidThermal");
+			var regionSolidHandle = RegionDiffusion.DoSolidThermalFlux(timeStep, dynamicAdvectiveHandle);
+			regionSolidHandle = Complete_RegionSolidThermal(regionSolidHandle);
+			Trace("DynamicSolidThermal");
+			var dynamicSolidHandle = DynamicDiffusion.DoSolidThermalFlux(timeStep, regionSolidHandle);
+			dynamicSolidHandle = Complete_DynamicSolidThermal(dynamicSolidHandle);
+
 			Trace("StructuralThermalPasses");
-			var thermalDone = RegionDiffusion.DoStructuralThermalPasses(timeStep, dynamicAdvectiveHandle);
+			var thermalDone = RegionDiffusion.DoStructuralThermalPasses(timeStep, dynamicSolidHandle);
 			thermalDone = Complete_StructureAndMassThermal(thermalDone);
 
 			// Reactions depend on fully updated region state
@@ -573,6 +642,8 @@ namespace SolarWeb.Pneuma.Simulation
 		private static JobHandle Complete_DynamicConductiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
 		private static JobHandle Complete_RegionAdvectiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
 		private static JobHandle Complete_DynamicAdvectiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
+		private static JobHandle Complete_RegionSolidThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
+		private static JobHandle Complete_DynamicSolidThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
 		private static JobHandle Complete_StructureAndMassThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
 		private static JobHandle Complete_Combustion(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
 		private static JobHandle Complete_PhaseTransitions(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
@@ -595,6 +666,21 @@ namespace SolarWeb.Pneuma.Simulation
 
 		/// <summary>Queue a cell split into a dynamic region (called by TopologyMapper / breach handlers).</summary>
 		public void EnqueueSplit(int worldIdx) => RegionGraphMutator.EnqueueSplit(worldIdx);
+
+		/// <summary>
+		/// Give a cell that belongs to no static region its own dynamic region, with an explicit
+		/// volume and explicit faces. Applied immediately; returns the new region index or -1.
+		/// See <see cref="RegionGraphMutator.SplitDetached"/>.
+		/// </summary>
+		public int SplitDetachedRegion(int worldIdx, int donorRegIdx, float volume,
+			NativeArray<DynamicFaceRequest> faces)
+			=> RegionGraphMutator.SplitDetached(worldIdx, donorRegIdx, volume, faces);
+
+		/// <summary>
+		/// Request that a live dynamic region be merged back into its donor at the end of this tick.
+		/// Needed for regions held open deliberately, which never reach equilibrium on their own.
+		/// </summary>
+		public void EnqueueMergeRegion(int dynRegIdx) => RegionGraphMutator.EnqueueMerge(dynRegIdx);
 
 		/// <summary>
 		/// Merge every live dynamic region back into its parent. Must be called before the grid is

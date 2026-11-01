@@ -1,6 +1,7 @@
 using SolarWeb.Pneuma.Constants;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 
@@ -32,22 +33,24 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<bool> IsBurning;
     public float AmbientTemp;
 
-    public NativeArray<long> TotalUMoles;
-    public NativeArray<float> AverageMolarMass;
-    public NativeArray<float> PressureKpa;
-    public NativeArray<float> PreviousPressureKpa;
+    // Every written array opts out of the parallel-for range check: the sentinel is scheduled as its
+    // own one-element batch with IndexOffset, so its writes land outside the scheduled [0, 1) range.
+    [NativeDisableParallelForRestriction] public NativeArray<long> TotalUMoles;
+    [NativeDisableParallelForRestriction] public NativeArray<float> AverageMolarMass;
+    [NativeDisableParallelForRestriction] public NativeArray<float> PressureKpa;
+    [NativeDisableParallelForRestriction] public NativeArray<float> PreviousPressureKpa;
     [NativeDisableParallelForRestriction] public NativeArray<float> PreviousTemperatureK;
     [NativeDisableParallelForRestriction] public NativeArray<float> PreviousEnclosingTemperatureK;
     [NativeDisableParallelForRestriction] public NativeArray<float> PreviousInternalMassTemperatureK;
-    public NativeArray<int> ActiveTicks;
-    public NativeArray<bool> RegionIsActive;
+    [NativeDisableParallelForRestriction] public NativeArray<int> ActiveTicks;
+    [NativeDisableParallelForRestriction] public NativeArray<bool> RegionIsActive;
 
-    public NativeArray<float> InvTotalUMoles;
-    public NativeArray<float> RegionSpeedOfSound;
-    public NativeArray<float> RegionInvVolConst;
-    public NativeArray<float> RegionTFactor;
-    public NativeArray<float> MixtureMolarCp;
-    public NativeArray<float> MolarFractions;   // GasCount * RegionStride
+    [NativeDisableParallelForRestriction] public NativeArray<float> InvTotalUMoles;
+    [NativeDisableParallelForRestriction] public NativeArray<float> RegionSpeedOfSound;
+    [NativeDisableParallelForRestriction] public NativeArray<float> RegionInvVolConst;
+    [NativeDisableParallelForRestriction] public NativeArray<float> RegionTFactor;
+    [NativeDisableParallelForRestriction] public NativeArray<float> MixtureMolarCp;
+    [NativeDisableParallelForRestriction] public NativeArray<float> MolarFractions;   // GasCount * RegionStride
 
     public int GasCount;
     public int RegionStride;
@@ -56,8 +59,19 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public int HysteresisTicks;
     public int SentinelIndex;
 
+    /// <summary>
+    /// Added to every batch start index, so one struct can be scheduled over a sub-range that does
+    /// not begin at 0 (the sentinel, which sits past the unused tail of the dynamic pool).
+    /// </summary>
+    public int IndexOffset;
+
     public void Execute(int startIndex, int count)
     {
+      startIndex += IndexOffset;
+
+      long* uMolesPtr = (long*)uMoles.GetUnsafeReadOnlyPtr();
+      float* fractionsPtr = (float*)MolarFractions.GetUnsafePtr();
+
       long* tUMoles = stackalloc long[MaxBatch];
       float* tMass = stackalloc float[MaxBatch];
       float* tCp = stackalloc float[MaxBatch];
@@ -74,9 +88,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 #if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
         Unity.Burst.CompilerServices.Loop.ExpectVectorized();
 #endif
+        // Raw row pointers so Burst can see the row does not alias the stackalloc accumulators.
+        long* row = uMolesPtr + rowBase;
         for (int j = 0; j < count; j++)
         {
-          long m = uMoles[rowBase + j];
+          long m = row[j];
           tUMoles[j] += m;
           tMass[j] += m * mmScaled;
         }
@@ -91,13 +107,15 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int rowBase = g * RegionStride + startIndex;
         float cp = MolarHeatCapacityAtConstantPressure[g];
         float cv = MolarHeatCapacityAtConstantVolume[g];
+        long* row = uMolesPtr + rowBase;
+        float* fracRow = fractionsPtr + rowBase;
 #if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
         Unity.Burst.CompilerServices.Loop.ExpectVectorized();
 #endif
         for (int j = 0; j < count; j++)
         {
-          float frac = uMoles[rowBase + j] * invTotal[j];
-          MolarFractions[rowBase + j] = frac;
+          float frac = row[j] * invTotal[j];
+          fracRow[j] = frac;
           tCp[j] += frac * cp;
           tCv[j] += frac * cv;
         }

@@ -97,6 +97,11 @@ namespace SolarWeb.Pneuma.Tests
       config.CellFlowDirX = new sbyte[2];
       config.CellFlowDirZ = new sbyte[2];
       config.CellFlags = new byte[2] { 0x08, 0x08 }; // bit3 = isSimulated
+      // The builder copies these unconditionally once CellThermalConductivity is set.
+      config.CellTopPermeability = new float[2];
+      config.CellTopConductivity = new float[2];
+      config.CellBottomPermeability = new float[2];
+      config.CellBottomConductivity = new float[2];
       config.LinkOffsets = new int[0];
       config.LinkCounts = new int[0];
       config.LinkStartWorldIndices = new int[0];

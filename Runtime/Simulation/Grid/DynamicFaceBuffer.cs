@@ -29,8 +29,13 @@ namespace SolarWeb.Pneuma.Grid
 
     public NativeList<float> GasFlux;
     public NativeList<float> TotalGasFlux;
+
+    /// <summary>Convective counterflow between the gas on each side, J per tick.</summary>
     public NativeList<float> ThermalFlux;
     public NativeList<float> RadiativeFlux;
+
+    /// <summary>Solid conduction between the nodes on each side, J per tick.</summary>
+    public NativeList<float> SolidThermalFlux;
 
     public NativeList<int> SourceEdge;
 
@@ -62,6 +67,7 @@ namespace SolarWeb.Pneuma.Grid
       TotalGasFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
       ThermalFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
       RadiativeFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      SolidThermalFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
 
       SourceEdge = new NativeList<int>(initialCapacity, Allocator.Persistent);
     }
@@ -78,7 +84,8 @@ namespace SolarWeb.Pneuma.Grid
     /// common minimum length, dropping the orphaned partial face, and returns how many
     /// entries were trimmed (0 when already consistent) plus the observed min/max so the
     /// caller can log the anomaly. Flux buffers (GasFlux/TotalGasFlux/ThermalFlux/
-    /// RadiativeFlux) are sized separately by ResizeDynFluxLists and are not touched here.
+    /// RadiativeFlux/SolidThermalFlux) are sized separately by ResizeDynFluxLists and are not
+    /// touched here.
     /// </summary>
     public int HealRowLengths(out int minLen, out int maxLen)
     {
@@ -167,6 +174,7 @@ namespace SolarWeb.Pneuma.Grid
       if (TotalGasFlux.IsCreated) TotalGasFlux.Dispose();
       if (ThermalFlux.IsCreated) ThermalFlux.Dispose();
       if (RadiativeFlux.IsCreated) RadiativeFlux.Dispose();
+      if (SolidThermalFlux.IsCreated) SolidThermalFlux.Dispose();
 
       if (SourceEdge.IsCreated) SourceEdge.Dispose();
     }

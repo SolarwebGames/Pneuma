@@ -10,6 +10,22 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<long> PendinguMolesDelta; // Atomic accumulation buffer
     public NativeArray<float> uMolesResidue;
     public NativeArray<long> RegionNetFlux; // Net flux per gas per region [GasCount * Stride]
+
+    /// <summary>
+    /// Staging buffer for plant gas exchange, per gas per region [GasCount * Stride].
+    ///
+    /// Plants run in Phase 3, after the transport window has closed and after RegionNetFlux has
+    /// already been overwritten by ApplyConservativeRegionFlux, so they cannot stage into either.
+    /// AccumulatePlantFlux writes here and ApplyPlantFlux drains it into uMoles, mirroring the
+    /// EntityLungNetFlux / ApplyLungFlux pair that pawn respiration uses.
+    ///
+    /// Written by jobs parallel over gases, so slice gasId * RegionStride is touched by exactly one
+    /// thread and needs no atomics. Deliberately left intact after ApplyPlantFlux reads it, so it
+    /// survives to the end of the tick as the readable "what plants did" term for the gas readouts
+    /// and the mass audit; AtmosphereManager clears it at the top of the next tick.
+    /// </summary>
+    public NativeArray<long> PlantNetFlux;
+
     public NativeArray<long> TotalUMoles;
     public NativeArray<float> InvTotalUMoles;
     public NativeArray<float> PressureKpa;
@@ -36,6 +52,7 @@ namespace SolarWeb.Pneuma.Grid
       PendinguMolesDelta.Resize(regionStride * gasCount);
       uMolesResidue.Resize(regionStride * gasCount);
       RegionNetFlux.Resize(regionStride * gasCount);
+      PlantNetFlux.Resize(regionStride * gasCount);
 
       TotalUMoles.Resize(regionStride);
       InvTotalUMoles.Resize(regionStride);
@@ -51,6 +68,7 @@ namespace SolarWeb.Pneuma.Grid
       PendinguMolesDelta.SafeDispose();
       uMolesResidue.SafeDispose();
       RegionNetFlux.SafeDispose();
+      PlantNetFlux.SafeDispose();
       TotalUMoles.SafeDispose();
       InvTotalUMoles.SafeDispose();
       PressureKpa.SafeDispose();

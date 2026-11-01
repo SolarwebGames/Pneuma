@@ -26,6 +26,13 @@ public class RegionPhysicsBuffer : IDisposable
   public NativeArray<float> InternalMassThermalConductance; // W/K, gas↔mass interface
   public NativeArray<float> InternalMassGasHeatFlux;        // transient, J per tick
 
+  // Advective heat terms, split out per region so the heat budget can attribute a tick instead of
+  // lumping everything transport did into one residual. All transient, J per tick, overwritten by
+  // ApplyRegionAdvectiveThermal / ApplyDynamicAdvectiveThermal each tick they touch a region.
+  public NativeArray<float> AdvectiveEnthalpyJoules;
+  public NativeArray<float> FlowWorkJoules;
+  public NativeArray<float> PumpWorkJoules;
+
   public NativeArray<float> MaxPressureKpa;
 
   public NativeArray<bool> IsHighGradient;
@@ -56,6 +63,10 @@ public class RegionPhysicsBuffer : IDisposable
     InternalMassThermalConductance.Resize(stride);
     InternalMassGasHeatFlux.Resize(stride);
 
+    AdvectiveEnthalpyJoules.Resize(stride);
+    FlowWorkJoules.Resize(stride);
+    PumpWorkJoules.Resize(stride);
+
     MaxPressureKpa.Resize(stride);
   }
 
@@ -84,6 +95,10 @@ public class RegionPhysicsBuffer : IDisposable
     PreviousInternalMassTemperatureK.SafeDispose();
     InternalMassThermalConductance.SafeDispose();
     InternalMassGasHeatFlux.SafeDispose();
+
+    AdvectiveEnthalpyJoules.SafeDispose();
+    FlowWorkJoules.SafeDispose();
+    PumpWorkJoules.SafeDispose();
 
     MaxPressureKpa.SafeDispose();
   }

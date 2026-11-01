@@ -3,18 +3,47 @@ using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
 
+using SolarWeb.Pneuma.MathA;
+
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
+  /// <summary>
+  /// Solid conduction across a face, from one region's structural shell to the next.
+  ///
+  /// A region's shell is its roof, floor and share of the walls around it. Heat crosses a wall by
+  /// conducting through the wall, so this is the path joining the rooms on either side of it, and a
+  /// room to the outdoors. The gas on each side reaches it only through its own surface film. Face
+  /// conductance is the series conductance of the solid a face crosses (k·A/t for each cell), with no
+  /// air in it.
+  ///
+  /// Toward the sentinel an outdoor surface film sits in series and vanishes with outdoor pressure,
+  /// so in vacuum a hull conducts only as far as its own skin and radiation
+  /// (<see cref="ComputeFaceRadiativeFlux"/>) carries the heat on. See
+  /// <see cref="ThermalMath.OutdoorBoundaryConductance"/>.
+  ///
+  /// Vessel faces (<see cref="ThermalMath.VesselFaceType"/>) couple a pipe or tank wall to the air of
+  /// the space it sits in. Their conductance is a surface film authored at one atmosphere and scaled
+  /// by that air's pressure.
+  ///
+  /// A region with no shell falls back to its gas node, so a face always has somewhere to put its
+  /// heat. ApplyEnclosingFaceThermalFlux and ApplyDynamicSolidThermalFlux make the same choice through
+  /// <see cref="ThermalMath.UsesShellNode"/>.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ComputeEnclosingFaceThermalFlux : IJobParallelFor
   {
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+    [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+    [ReadOnly] public NativeArray<float> RegionPressureKpa;
+
     [ReadOnly] public NativeArray<int> FaceRegionA, FaceRegionB;
     [ReadOnly] public NativeArray<float> FaceThermalConductivity;
-    [ReadOnly] public NativeArray<int> RegionToRoomIndex;
-    [ReadOnly] public NativeArray<int> RegionFaceCounts;
+    [ReadOnly] public NativeArray<float> FaceSurfaceArea;
+    [ReadOnly] public NativeArray<byte> FaceType;
 
     public float TimeStep;
     public int SentinelRegionIndex;
@@ -26,82 +55,73 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       int iA = FaceRegionA[fIdx];
       int iB = FaceRegionB[fIdx];
 
-      if (iA < 0 || iB < 0 || (iA == SentinelRegionIndex && iB == SentinelRegionIndex))
+      float conductance = FaceThermalConductivity[fIdx];
+
+      if (iA < 0 || iB < 0 || iA > SentinelRegionIndex || iB > SentinelRegionIndex
+          || (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
+          || conductance <= 0f)
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
         return;
       }
 
-      float tA = EnclosingTemperatureK[iA];
-      float tB = EnclosingTemperatureK[iB];
+      byte faceType = FaceType[fIdx];
+      bool vessel = faceType == ThermalMath.VesselFaceType;
+      bool aIsSentinel = iA == SentinelRegionIndex;
+      bool bIsSentinel = iB == SentinelRegionIndex;
 
-      // Fallback to gas temperature for sentinel if its structural temperature wasn't initialized
-      if (iA == SentinelRegionIndex && tA <= 0f) tA = TemperatureK[iA];
-      if (iB == SentinelRegionIndex && tB <= 0f) tB = TemperatureK[iB];
+      if (vessel)
+      {
+        // RegionB is the air around the vessel — a room, or the outdoors — and its film carries the face.
+        conductance *= ThermalMath.FilmPressureFactor(RegionPressureKpa[iB]);
+      }
+      else if (aIsSentinel || bIsSentinel)
+      {
+        conductance = ThermalMath.OutdoorBoundaryConductance(
+            conductance, FaceSurfaceArea[fIdx], RegionPressureKpa[SentinelRegionIndex], faceType);
+      }
 
-      float capA = 0f;
-      float capB = 0f;
-
-      if (iA < EnclosingThermalCapacity.Length) capA = (iA == SentinelRegionIndex) ? float.MaxValue : EnclosingThermalCapacity[iA];
-      if (iB < EnclosingThermalCapacity.Length) capB = (iB == SentinelRegionIndex) ? float.MaxValue : EnclosingThermalCapacity[iB];
-
-      // Prevent infinite exchange if either has near-zero capacity
-      if (capA <= 1e-6f || capB <= 1e-6f)
+      if (conductance <= 0f)
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
         return;
       }
+
+      ResolveNode(iA, false, out float tA, out float capA);
+      ResolveNode(iB, vessel, out float tB, out float capB);
 
       float dT = tA - tB;
-
-      // Clamp to max possible exchange to reach equilibrium
-      // If one side is infinite capacity (sentinel), maxFlux = dT * capSide
-      float maxFlux;
-      if (capA > 1e12f) maxFlux = dT * capB;
-      else if (capB > 1e12f) maxFlux = dT * capA;
-      else maxFlux = dT * (capA * capB) / (capA + capB);
-
-      // Two regions of the same RimWorld Room are just an open-air split of one
-      // connected space (RimWorld's Region graph can subdivide a single room).
-      // Model that as fast convective mixing rather than wall-speed conduction,
-      // so the structural overlay doesn't show a persistent cold patch.
-      int roomA = (iA == SentinelRegionIndex) ? -2 : RegionToRoomIndex[iA];
-      int roomB = (iB == SentinelRegionIndex) ? -2 : RegionToRoomIndex[iB];
-      if (roomA == roomB && roomA >= 0)
-      {
-        // maxFlux is the amount that fully equilibrates THIS pair in isolation. All
-        // faces are computed against the same pre-tick snapshot (Jacobi-style), so a
-        // region with more than one same-room neighbor would otherwise have every
-        // neighbor push a full pairwise-equilibrium amount at once, overshooting past
-        // the true equilibrium and — since the overshoot itself becomes next tick's dT —
-        // diverging tick over tick instead of settling. Dividing by the larger side's
-        // total face count keeps each region's combined same-room exchange within one
-        // pairwise-equilibrium's worth per tick, so it stays stable regardless of how
-        // many same-room neighbors it has.
-        int faceCountA = (iA >= 0 && iA < RegionFaceCounts.Length) ? RegionFaceCounts[iA] : 1;
-        int faceCountB = (iB >= 0 && iB < RegionFaceCounts.Length) ? RegionFaceCounts[iB] : 1;
-        int degree = math.max(1, math.max(faceCountA, faceCountB));
-        EnclosingFaceThermalFlux[fIdx] = maxFlux / degree;
-        return;
-      }
-
-      const float StructuralConductionFraction = 0.2f;
-      float conductivity = FaceThermalConductivity[fIdx];
-
-      if (conductivity <= 0f)
+      if (math.abs(dT) < ThermalMath.ThermalDeadbandK)
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
         return;
       }
 
-      float flux = conductivity * dT * StructuralConductionFraction * TimeStep;
+      float flux = conductance * dT * TimeStep;
+      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(dT, capA, capB, aIsSentinel, bIsSentinel);
+      EnclosingFaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
+    }
 
-      if (math.abs(flux) > math.abs(maxFlux))
+    /// <summary>Temperature and capacity of the node carrying a region's side of this face.</summary>
+    private void ResolveNode(int region, bool isAirSideOfVessel, out float temperatureK, out float capacity)
+    {
+      if (region == SentinelRegionIndex)
       {
-        flux = maxFlux;
+        temperatureK = TemperatureK[region];
+        capacity = 0f; // Unused: CalculateMaxEquilibriumFlux treats the sentinel as unbounded.
+        return;
       }
 
-      EnclosingFaceThermalFlux[fIdx] = flux;
+      if (ThermalMath.UsesShellNode(EnclosingThermalCapacity[region], isAirSideOfVessel))
+      {
+        temperatureK = EnclosingTemperatureK[region];
+        capacity = ThermalMath.GetStructureThermalCapacity(EnclosingThermalCapacity[region], temperatureK);
+        return;
+      }
+
+      temperatureK = TemperatureK[region];
+      capacity = ThermalMath.GetRegionThermalCapacity(
+          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK);
     }
   }
 }

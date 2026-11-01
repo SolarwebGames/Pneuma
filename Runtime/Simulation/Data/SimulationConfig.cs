@@ -39,6 +39,11 @@ namespace SolarWeb.Pneuma.Data
 		public float[] CellTopRadiativeConductivity;
 		public float[] CellBottomRadiativeConductivity;
 
+		// Optional: a config that leaves these null gets no roof/floor mass and no wall emissivity.
+		public float[] CellTopCapacity;
+		public float[] CellBottomCapacity;
+		public float[] CellRadiativeConductivity;
+
 		public IReadOnlyList<int> LinkOffsets;
 		public IReadOnlyList<int> LinkCounts;
 		public IReadOnlyList<int> LinkStartWorldIndices;

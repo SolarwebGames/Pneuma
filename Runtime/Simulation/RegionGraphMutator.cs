@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using SolarWeb.Pneuma.Data;
 using SolarWeb.Pneuma.Grid;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -16,6 +17,19 @@ namespace SolarWeb.Pneuma.Simulation
 
     private AtmosphereGrid State => manager.State;
     private readonly AtmosphereManager manager;
+
+    /// <summary>
+    /// Scratch for the coupling-weighted split and merge. A cell has at most four horizontal
+    /// neighbours plus a roof and a floor, so six entries is already the ceiling; sized past it and
+    /// reused so neither direction allocates on the main thread. Only ever live inside a single
+    /// SplitDetached or AbsorbRegion call, both of which run on the main thread with jobs complete.
+    ///
+    /// Shared by both directions on purpose: a doorway must be drawn from its neighbouring rooms on
+    /// exactly the weights it is later handed back on, or the create/absorb cycle becomes a pump.
+    /// </summary>
+    private readonly int[] couplingTargets = new int[8];
+    private readonly float[] couplingWeights = new float[8];
+    private readonly long[] absorbShares = new long[8];
 
     public RegionGraphMutator(AtmosphereManager manager)
     {
@@ -113,6 +127,235 @@ namespace SolarWeb.Pneuma.Simulation
         State.DynamicRegions.PendingSplitWorldIndices.Clear();
     }
 
+    /// <summary>
+    /// Request that a live dynamic region be merged back into its donor at the end of this tick.
+    ///
+    /// The equilibrium detector enqueues merges on its own for regions that have settled, but a
+    /// region held open deliberately (a doorway whose ActiveTicks is refreshed every tick) never
+    /// settles, so the owner has to say when it is done.
+    /// </summary>
+    public void EnqueueMerge(int dynRegIdx)
+    {
+      int slot = dynRegIdx - State.DynamicRegionPoolStart;
+      if (slot < 0 || slot >= AtmosphereGrid.MaxDynRegions)
+        return;
+
+      if (State.DynamicRegions.Parent[slot] < 0)
+        return; // already merged or never allocated
+
+      State.DynamicRegions.MergeQueue.Add(dynRegIdx);
+    }
+
+    /// <summary>
+    /// Create a dynamic region for a cell that belongs to no static region, with a caller-supplied
+    /// volume and caller-supplied faces. Returns the new region index, or -1 if it could not be
+    /// created.
+    ///
+    /// <see cref="EnqueueSplit"/> carves a cell *out of* the static region that already owns it, and
+    /// derives the new region's faces from that cell's entry in the static cell-face cache. Neither
+    /// applies to a cell the host never simulated — a doorway — which resolves to the sentinel and
+    /// has no simIdx, so the normal path would produce a sealed, zero-face pocket.
+    ///
+    /// The cell's volume is taken *out of* the rooms it opens between, not conjured alongside them,
+    /// and each lends gas in the same proportion as volume — so every contributor keeps the density
+    /// and pressure it had. <see cref="AbsorbRegion"/> returns both on the same weights, making a
+    /// create/absorb cycle neutral. <paramref name="donorRegIdx"/> is only the fallback source for a
+    /// doorway that couples to no room at all; normally the face requests decide who contributes.
+    ///
+    /// Applied immediately, unlike EnqueueSplit — the caller is already on the main thread with jobs
+    /// complete, and callers that seal a static face in the same breath need the region to exist
+    /// before the tick runs. All of a region's faces must be supplied here in one call, because
+    /// <c>DynamicRegions.FaceStart/FaceCount</c> describe a contiguous range in the shared face lists.
+    /// </summary>
+    public int SplitDetached(int worldIdx, int donorRegIdx, float volume,
+                             NativeArray<DynamicFaceRequest> faces)
+    {
+      if (worldIdx < 0 || worldIdx >= State.WorldCellCount)
+        return -1;
+
+      if (donorRegIdx < 0 || donorRegIdx >= State.SimRegionCount)
+        return -1;
+
+      if (volume <= 0f)
+        return -1;
+
+      // A cell already carved into the pool must not be claimed a second time — the second region
+      // would overwrite WorldToRegionIndex and orphan the first, stranding its gas until a rebuild.
+      int existingReg = State.GridLookups.WorldToRegionIndex[worldIdx];
+      if (existingReg >= State.DynamicRegionPoolStart && existingReg < State.SentinelRegionIndex)
+        return -1;
+
+      if (State.DynRegionCount >= AtmosphereGrid.MaxDynRegions - 1)
+      {
+        Debug.LogWarning($"[RegionGraphMutator] Dynamic region pool exhausted — skipping detached split for worldIdx {worldIdx}");
+        return -1;
+      }
+
+      int slot = FindFreeSlot();
+      if (slot == -1)
+      {
+        Debug.LogWarning("[RegionGraphMutator] No free dynamic region slot for detached split.");
+        return -1;
+      }
+
+      int dynRegIdx = State.DynamicRegionPoolStart + slot;
+
+      // ── Draw volume and gas together, so no contributor changes density ─────
+      //
+      // A room lending volFrom out of V and the SAME fraction of its moles keeps n(1 - volFrom/V) in
+      // V - volFrom, which is the density it started at. Nothing depressurizes, so nothing refills,
+      // so no work is charged in either direction.
+      //
+      // Getting this wrong is what made an unrelated wall build warm a room by ~2 K. The doorway's
+      // volume used to be conjured rather than borrowed, so the donor kept V while losing moles; its
+      // pressure dropped, the vent refilled it over ~150 ticks, and that refill was charged full
+      // compression heating while the original withdrawal — happening here in the mutator, not across
+      // a face — was charged no expansion cooling at all. Every open/close cycle netted free heat.
+      //
+      // The fraction is therefore volFrom/V, not volFrom/(V + volFrom). Both forms have been in here
+      // and each is correct only against the volume model it pairs with: the combined-volume form is
+      // right when the doorway's volume is genuinely new, this one when the doorway is carved out of
+      // the rooms. Change one and the other has to follow.
+      int sourceCount = CollectSplitSources(faces);
+      if (sourceCount == 0)
+      {
+        // A doorway coupled to no room at all — every face impermeable, or facing only the sentinel.
+        // Fall back to the nominated donor so the region is still seeded with sane gas.
+        couplingTargets[0] = donorRegIdx;
+        couplingWeights[0] = 1f;
+        sourceCount = 1;
+      }
+
+      float totalSourceWeight = 0f;
+      for (int i = 0; i < sourceCount; i++) totalSourceWeight += couplingWeights[i];
+      if (totalSourceWeight <= 0f)
+        return -1;
+
+      // A contributor cannot lend more volume than it has. This is a one-cell room whose only
+      // neighbour is the door; the caller unwinds and lets the static face model carry it. Returning
+      // silently on purpose — unlike pool exhaustion above, the handler retries this every time the
+      // door is re-seeded, so a log line here would repeat forever.
+      for (int i = 0; i < sourceCount; i++)
+      {
+        float srcVol = State.RegionPhysicsBuffer.RegionVolumes[couplingTargets[i]];
+        if (srcVol - volume * (couplingWeights[i] / totalSourceWeight) <= 1e-3f)
+          return -1;
+      }
+
+      for (int g = 0; g < State.GasCount; g++)
+        State.RegionGasComposition.uMoles[State.GetRegionUMoleIndex(g, dynRegIdx)] = 0;
+
+      long dynTotal = 0;
+      double tempMoleSum = 0.0;   // for the mole-weighted seed temperature below
+
+      for (int i = 0; i < sourceCount; i++)
+      {
+        int src = couplingTargets[i];
+        float srcVol = State.RegionPhysicsBuffer.RegionVolumes[src];
+        float volFrom = volume * (couplingWeights[i] / totalSourceWeight);
+        float frac = (srcVol > 1e-6f) ? Math.Min(volFrom / srcVol, 1f) : 0f;
+
+        long takenFromSrc = 0;
+        for (int g = 0; g < State.GasCount; g++)
+        {
+          int srcIdx = State.GetRegionUMoleIndex(g, src);
+          int dynIdx = State.GetRegionUMoleIndex(g, dynRegIdx);
+
+          long srcAmt = State.RegionGasComposition.uMoles[srcIdx];
+          long extracted = (long)(srcAmt * frac);
+
+          State.RegionGasComposition.uMoles[dynIdx] += extracted;
+          State.RegionGasComposition.uMoles[srcIdx] = srcAmt - extracted;
+          takenFromSrc += extracted;
+        }
+
+        long srcTotal = State.RegionGasComposition.TotalUMoles[src];
+        State.RegionGasComposition.TotalUMoles[src] = srcTotal - takenFromSrc;
+        dynTotal += takenFromSrc;
+
+        tempMoleSum += (double)takenFromSrc * State.RegionPhysicsBuffer.TemperatureK[src];
+
+        State.RegionPhysicsBuffer.RegionVolumes[src] = srcVol - volFrom;
+
+        // Volume moved without pressure or temperature moving, so nothing here trips the dirty check
+        // in SyncAndPrecomputeRegions — and a quiescent region skips its derived-physics writes, so
+        // RegionInvVolConst would keep the volume this call just invalidated.
+        State.RegionStates.ActiveTicks[src] = HysteresisTicks;
+      }
+
+      State.RegionGasComposition.TotalUMoles[dynRegIdx] = dynTotal;
+
+      // ── Physics ───────────────────────────────────────────────────────
+      //
+      // Mole-weighted across the contributors, mirroring the blend DistributeDetachedGas performs on
+      // the way back. Labelling gas drawn from a cold room at the donor's temperature would create
+      // energy out of the graph mutation — the exact failure this change exists to close.
+      float donorTempK = (dynTotal > 0)
+        ? (float)(tempMoleSum / dynTotal)
+        : State.RegionPhysicsBuffer.TemperatureK[donorRegIdx];
+      State.RegionPhysicsBuffer.MaxPressureKpa[dynRegIdx] = State.RegionPhysicsBuffer.MaxPressureKpa[donorRegIdx];
+      State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = donorTempK;
+      State.RegionPhysicsBuffer.PreviousTemperatureK[dynRegIdx] = donorTempK;
+      if (State.RegionPhysicsBuffer.RoomCurrentTemperatureK.IsCreated && donorRegIdx < State.RegionPhysicsBuffer.RoomCurrentTemperatureK.Length)
+      {
+        State.RegionPhysicsBuffer.RoomCurrentTemperatureK[dynRegIdx] = State.RegionPhysicsBuffer.RoomCurrentTemperatureK[donorRegIdx];
+      }
+
+      // Exactly what the contributors gave up above, so total simulated volume is unchanged.
+      State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx] = volume;
+
+      // The cell was never part of the donor's structural aggregate, so there is nothing to move
+      // across: taking a share of the donor's capacity here would strip thermal mass out of the room
+      // every time a door opened. The region carries gas only. Structure temperatures are still
+      // seeded from the donor so diagnostics and the merge blend read a sane value rather than zero.
+      float donorETemp = State.RegionPhysicsBuffer.EnclosingTemperatureK[donorRegIdx];
+      float donorITemp = State.RegionPhysicsBuffer.InternalMassTemperatureK[donorRegIdx];
+      State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx] = donorETemp;
+      State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[dynRegIdx] = donorETemp;
+      State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx] = donorITemp;
+      State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[dynRegIdx] = donorITemp;
+
+      // ── Activate slot ─────────────────────────────────────────────────
+      State.RegionStates.IsActive[dynRegIdx] = true;
+      State.RegionStates.ActiveTicks[dynRegIdx] = HysteresisTicks;
+      State.RegionStates.EquilibriumTicks[dynRegIdx] = 0;
+
+      // No room, deliberately — the same convention virtual pipe and holder regions use.
+      //
+      // A detached region is a space of its own (a doorway), not part of the room its air came from.
+      // Inheriting the donor's mapping the way ProcessSplit does would fold it into that room's
+      // aggregates, so every open door would add its volume to the room's total and dilute the room's
+      // weighted pressure and temperature until the door shut again. A cell carved *out of* a room by
+      // ProcessSplit genuinely is part of that room and does still inherit.
+      //
+      // This does not isolate it thermally: ComputeFaceThermalFlux and ComputeFaceRadiativeFlux
+      // decide what counts as an infinite reservoir from the region index, not the room index, and
+      // both document that a region with no room must still exchange and radiate normally.
+      State.RegionStates.RegionToRoomIndex[dynRegIdx] = -1;
+      State.RegionStates.RegionToRoomID[dynRegIdx] = -1;
+      State.RegionGasComposition.PressureKpa[dynRegIdx] = State.RegionGasComposition.PressureKpa[donorRegIdx];
+
+      State.GridLookups.WorldToRegionIndex[worldIdx] = dynRegIdx;
+      State.DynamicRegions.Parent[slot] = donorRegIdx;
+      State.DynamicRegions.WorldIdx[slot] = worldIdx;
+      State.DynamicRegions.Detached[slot] = 1;
+
+      BuildRequestedFaces(slot, dynRegIdx, faces);
+
+      // Deliberately no MarkParentEnvironmentFacesDirty: the cell is absent from every static
+      // region's roof/floor cell-pair list, so the donor's aggregate never included it and does not
+      // need correcting in either direction.
+
+      ResizeDynFluxLists(State.DynamicFaces.RegionA.Length);
+      MarkSlotLive(slot);
+
+      return dynRegIdx;
+    }
+
     // ── Split ───────────────────────────────────────────────────────────────
 
     private void ProcessSplit(int worldIdx)
@@ -168,16 +411,10 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx] = cellVol;
       State.RegionPhysicsBuffer.RegionVolumes[parentRegIdx] -= cellVol;
 
-      float parentECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx];
-      float dynECap = parentECap * frac;
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx] = dynECap;
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx] = parentECap - dynECap;
-
-      float parentICap = State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx];
-      float dynICap = parentICap * frac;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = dynICap;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx] = parentICap - dynICap;
-
+      // The split cell's roof, floor, wall shares and furnishings go with it, at the parent's structure
+      // temperatures, so the move conserves energy. The capacities themselves are rebuilt from cells
+      // below, once the lookups say which region owns the cell — a share of the parent's totals by gas
+      // volume would hand a bare cell the mass of the furniture on the other side of the room.
       float parentETemp = State.RegionPhysicsBuffer.EnclosingTemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx] = parentETemp;
       State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[dynRegIdx] = parentETemp;
@@ -185,16 +422,6 @@ namespace SolarWeb.Pneuma.Simulation
       float parentITemp = State.RegionPhysicsBuffer.InternalMassTemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx] = parentITemp;
       State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[dynRegIdx] = parentITemp;
-
-      float parentECond = State.RegionPhysicsBuffer.EnclosingThermalConductance[parentRegIdx];
-      float dynECond = parentECond * frac;
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = dynECond;
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[parentRegIdx] = parentECond - dynECond;
-
-      float parentICond = State.RegionPhysicsBuffer.InternalMassThermalConductance[parentRegIdx];
-      float dynICond = parentICond * frac;
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = dynICond;
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[parentRegIdx] = parentICond - dynICond;
 
       // ── Activate dynamic slot ─────────────────────────────────────────
       State.RegionStates.IsActive[dynRegIdx] = true;
@@ -209,6 +436,9 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.Parent[slot] = parentRegIdx;
       State.DynamicRegions.WorldIdx[slot] = worldIdx;
 
+      RegionStructureAggregator.RecomputeRegion(State, parentRegIdx);
+      RegionStructureAggregator.RecomputeRegion(State, dynRegIdx);
+
       // ── Build dynamic faces from static cell topology cache ───────────
       BuildFacesForDynamicRegion(slot, dynRegIdx, parentRegIdx, worldIdx, false);
 
@@ -219,7 +449,7 @@ namespace SolarWeb.Pneuma.Simulation
       int totalFaces = State.DynamicFaces.RegionA.Length;
       ResizeDynFluxLists(totalFaces);
 
-      State.DynRegionCount++;
+      MarkSlotLive(slot);
     }
 
     private void ProcessInjection(InjectionRequest req)
@@ -279,16 +509,8 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx] = cellVol;
       State.RegionPhysicsBuffer.RegionVolumes[parentRegIdx] -= cellVol;
 
-      float parentECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx];
-      float dynECap = parentECap * frac;
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx] = dynECap;
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx] = parentECap - dynECap;
-
-      float parentICap = State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx];
-      float dynICap = parentICap * frac;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = dynICap;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx] = parentICap - dynICap;
-
+      // As in ProcessSplit: the cell's structure moves with it at the parent's structure temperatures,
+      // and the capacities are rebuilt from cells once the lookups below say who owns the cell.
       float parentETemp = State.RegionPhysicsBuffer.EnclosingTemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx] = parentETemp;
       State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[dynRegIdx] = parentETemp;
@@ -296,16 +518,6 @@ namespace SolarWeb.Pneuma.Simulation
       float parentITemp = State.RegionPhysicsBuffer.InternalMassTemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx] = parentITemp;
       State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[dynRegIdx] = parentITemp;
-
-      float parentECond = State.RegionPhysicsBuffer.EnclosingThermalConductance[parentRegIdx];
-      float dynECond = parentECond * frac;
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = dynECond;
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[parentRegIdx] = parentECond - dynECond;
-
-      float parentICond = State.RegionPhysicsBuffer.InternalMassThermalConductance[parentRegIdx];
-      float dynICond = parentICond * frac;
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = dynICond;
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[parentRegIdx] = parentICond - dynICond;
 
       // ── Activate dynamic slot ─────────────────────────────────────────
       State.RegionStates.IsActive[dynRegIdx] = true;
@@ -319,13 +531,87 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.Parent[slot] = parentRegIdx;
       State.DynamicRegions.WorldIdx[slot] = worldIdx;
 
+      RegionStructureAggregator.RecomputeRegion(State, parentRegIdx);
+      RegionStructureAggregator.RecomputeRegion(State, dynRegIdx);
+
       // ── Build bidirectional dynamic faces ─────────────────────────────
       BuildFacesForDynamicRegion(slot, dynRegIdx, parentRegIdx, worldIdx, false);
       MarkParentEnvironmentFacesDirty(parentRegIdx);
 
       int totalFaces = State.DynamicFaces.RegionA.Length;
       ResizeDynFluxLists(totalFaces);
-      State.DynRegionCount++;
+      MarkSlotLive(slot);
+    }
+
+    /// <summary>
+    /// Appends the host-supplied faces for a detached region, in place of the cell-face-cache walk
+    /// in <see cref="BuildFacesForDynamicRegion"/>.
+    ///
+    /// Every per-face row list is appended in lockstep for the same reason it is there: each
+    /// dynamic-face job iterates <c>RegionA.Length</c> and indexes the rest by that count, so a
+    /// short list is an unchecked out-of-bounds native read inside Burst.
+    /// </summary>
+    private void BuildRequestedFaces(int slot, int dynRegIdx, NativeArray<DynamicFaceRequest> faces)
+    {
+      int faceStart = State.DynamicFaces.RegionA.Length;
+      int facesAdded = 0;
+
+      if (faces.IsCreated)
+      {
+        for (int i = 0; i < faces.Length; i++)
+        {
+          var req = faces[i];
+
+          // Mirrors the normalization in BuildFacesForDynamicRegion: a negative or out-of-range
+          // neighbour index reaches Burst as an unchecked array read. Fail to the sentinel, which
+          // every face consumer already handles as an open boundary.
+          int neighborRegIdx = req.NeighborRegion;
+          if (neighborRegIdx < 0 || neighborRegIdx > State.SentinelRegionIndex)
+          {
+            Logging.PneumaLog.Error(
+              $"[Pneuma] RegionGraphMutator: detached region {dynRegIdx} was given an invalid neighbour " +
+              $"region {neighborRegIdx} (SentinelRegionIndex={State.SentinelRegionIndex}). " +
+              "Normalizing to sentinel to avoid an out-of-bounds crash.");
+            neighborRegIdx = State.SentinelRegionIndex;
+          }
+
+          // A face that couples nothing is dead weight in every per-face job for the life of the
+          // region. Radiation counts as a live coupling even with no permeability or conduction.
+          if (req.Permeability <= 0f && req.ThermalConductivity <= 0f && req.RadiativeConductivity <= 0f)
+            continue;
+
+          State.DynamicFaces.RegionA.Add(dynRegIdx);
+          State.DynamicFaces.RegionB.Add(neighborRegIdx);
+          State.DynamicFaces.Type.Add(req.FaceType);
+          State.DynamicFaces.GasPermeability.Add(req.Permeability);
+          State.DynamicFaces.ThermalConductivity.Add(req.ThermalConductivity);
+          State.DynamicFaces.RadiativeConductivity.Add(req.RadiativeConductivity);
+          State.DynamicFaces.MaxPressureDeltaKpa.Add(float.MaxValue);
+          State.DynamicFaces.SurfaceArea.Add(req.SurfaceArea);
+          State.DynamicFaces.MinCollisionDiameter.Add(0f);
+          State.DynamicFaces.MaxCollisionDiameter.Add(float.MaxValue);
+          // No backing static cell face — nothing can dedup or recompute against this one.
+          State.DynamicFaces.SourceEdge.Add(-1);
+
+          State.DynamicFaces.LimitedVel.Add(0f);
+          State.DynamicFaces.MaxSafeAdvection.Add(0f);
+          State.DynamicFaces.TFactor.Add(0f);
+          State.DynamicFaces.FlowDirection.Add(0);
+          State.DynamicFaces.ActivePumpRate.Add(0f);
+          State.DynamicFaces.MaxPumpPressureKpa.Add(0f);
+          State.DynamicFaces.RegulatorKpa.Add(-1f);
+          State.DynamicFaces.WindExposureX.Add(0f);
+          State.DynamicFaces.WindExposureZ.Add(0f);
+          State.DynamicFaces.FacePressureOffsetKpa.Add(0f);
+
+          facesAdded++;
+        }
+      }
+
+      State.DynamicRegions.FaceStart[slot] = faceStart;
+      State.DynamicRegions.FaceCount[slot] = facesAdded;
+
+      manager.WindMap?.MarkDirty();
     }
 
     private void BuildFacesForDynamicRegion(int slot, int dynRegIdx, int parentRegIdx, int worldIdx, bool isOneWay)
@@ -579,9 +865,17 @@ namespace SolarWeb.Pneuma.Simulation
         return;
       }
 
-      // Half a cell of open air at each end, matching RecomputeDirtyFaceMetrics' link seeding.
+      // Half a cell of open air at each end of the gas path, matching RecomputeDirtyFaceMetrics.
       float gasR = 0.5f / (1.0f * 2.5f);
-      float thermR = 0.5f / (0.065f * 2.5f);
+
+      // The solid path carries no air — conduction through structure, shell to shell, mirroring
+      // RecomputeDirtyFaceMetrics. A crossed cell with no solid breaks it, and a walk that crosses no
+      // solid at all conducts nothing.
+      float solidR = 0f;
+      bool anySolid = false;
+      bool solidBroken = false;
+      bool endsOutdoors = false;
+      float outerEmissivity = 0f;
 
       int curX = worldIdx % State.MapWidth;
       int curZ = worldIdx / State.MapWidth;
@@ -594,7 +888,7 @@ namespace SolarWeb.Pneuma.Simulation
         if (curX < 0 || curX >= State.MapWidth || curZ < 0 || curZ >= State.MapHeight)
         {
           gasR += 0.5f / (1.0f * 2.5f);
-          thermR += 0.5f / (0.065f * 2.5f);
+          endsOutdoors = true;
           break;
         }
 
@@ -605,7 +899,7 @@ namespace SolarWeb.Pneuma.Simulation
         if ((flags & 8) != 0 || (flags & 32) != 0)
         {
           gasR += 0.5f / (1.0f * 2.5f);
-          thermR += 0.5f / (0.065f * 2.5f);
+          endsOutdoors = (flags & 32) != 0;
           break;
         }
 
@@ -615,17 +909,271 @@ namespace SolarWeb.Pneuma.Simulation
         // A solid cell has zero permeability, so this term is +Infinity and the reciprocal below
         // collapses to exactly zero — no gas crosses a wall.
         gasR += 1.0f / (cellPerm * 2.5f);
-        thermR += 1.0f / (math.max(0.0001f, cellCond) * 2.5f);
+
+        if (cellCond > 0f)
+        {
+          solidR += 1.0f / cellCond;
+          anySolid = true;
+          outerEmissivity = topo.CellRadiativeConductivity[curWorldIdx];
+        }
+        else
+        {
+          solidBroken = true;
+        }
       }
 
       permeability = 1.0f / math.max(0.0001f, gasR);
-      conductivity = 1.0f / math.max(0.0001f, thermR);
+      conductivity = (anySolid && !solidBroken) ? 1.0f / solidR : 0f;
+
+      // A wall open to the outdoors on its far side radiates from that outer face.
+      if (anySolid && endsOutdoors)
+        radiativeConductivity = outerEmissivity;
 
       if (float.IsNaN(permeability) || float.IsInfinity(permeability)) permeability = 0f;
       if (float.IsNaN(conductivity) || float.IsInfinity(conductivity)) conductivity = 0f;
     }
 
     // ── Merge ───────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Moves a dynamic region's whole gas content into one target, blending the target's temperature
+    /// mole-weighted so thermal energy is conserved. The target's mole count must be read before the
+    /// gases are added, or the blend weights itself against the post-merge total.
+    /// </summary>
+    private void MergeGasInto(int dynRegIdx, int targetRegIdx, long dynTotal)
+    {
+      long targetTotal = State.RegionGasComposition.TotalUMoles[targetRegIdx];
+
+      for (int g = 0; g < State.GasCount; g++)
+      {
+        int dynIdx = State.GetRegionUMoleIndex(g, dynRegIdx);
+        int targetIdx = State.GetRegionUMoleIndex(g, targetRegIdx);
+
+        State.RegionGasComposition.uMoles[targetIdx] += State.RegionGasComposition.uMoles[dynIdx];
+        State.RegionGasComposition.uMoles[dynIdx] = 0;
+      }
+
+      State.RegionGasComposition.TotalUMoles[targetRegIdx] += dynTotal;
+      State.RegionGasComposition.TotalUMoles[dynRegIdx] = 0;
+
+      float totalMoles = (float)(dynTotal + targetTotal);
+      if (totalMoles > 1e-6f)
+      {
+        float tDyn = State.RegionPhysicsBuffer.TemperatureK[dynRegIdx];
+        float tTarget = State.RegionPhysicsBuffer.TemperatureK[targetRegIdx];
+        State.RegionPhysicsBuffer.TemperatureK[targetRegIdx] =
+          (tDyn * dynTotal + tTarget * targetTotal) / totalMoles;
+      }
+    }
+
+    /// <summary>
+    /// Collects the static regions a detached region borders, weighted by how strongly it is coupled
+    /// to each, into <see cref="couplingTargets"/> / <see cref="couplingWeights"/>. Returns the count.
+    ///
+    /// Reads the region's own face rows — the same range <see cref="AbsorbRegion"/> tombstones. Only
+    /// static regions qualify: the sentinel is not a room, and a sibling doorway cell lives in the
+    /// dynamic pool and is being absorbed in the same pass, so handing gas to one would strand it.
+    /// </summary>
+    private int CollectAbsorbTargets(int slot, int dynRegIdx)
+    {
+      int faceStart = State.DynamicRegions.FaceStart[slot];
+      int faceCount = State.DynamicRegions.FaceCount[slot];
+      int count = 0;
+
+      for (int k = faceStart; k < faceStart + faceCount; k++)
+      {
+        int a = State.DynamicFaces.RegionA[k];
+        int b = State.DynamicFaces.RegionB[k];
+        int other = (a == dynRegIdx) ? b : a;
+
+        if (other < 0 || other >= State.SimRegionCount) continue;
+
+        // The same coupling that filled the pocket decides how much of it each room takes back.
+        float weight = State.DynamicFaces.GasPermeability[k] * State.DynamicFaces.SurfaceArea[k];
+        if (weight <= 0f || float.IsNaN(weight) || float.IsInfinity(weight)) continue;
+
+        count = AddCouplingWeight(other, weight, count);
+      }
+
+      return count;
+    }
+
+    /// <summary>
+    /// Collects the static regions a detached region is about to be carved out of, weighted exactly
+    /// as <see cref="CollectAbsorbTargets"/> weights them on the way back, into
+    /// <see cref="couplingTargets"/> / <see cref="couplingWeights"/>. Returns the count.
+    ///
+    /// Walks the caller's face requests rather than built faces, because the region does not exist
+    /// yet — <see cref="BuildRequestedFaces"/> runs after the gas has been drawn. The two walks agree
+    /// by construction: BuildRequestedFaces copies Permeability and SurfaceArea across verbatim, and
+    /// the only face it drops has all three conductivities at zero, so its weight would be zero and
+    /// the filter below would skip it anyway.
+    ///
+    /// That agreement is the whole point. A doorway drawn from one room but handed back to several
+    /// moves gas between rooms on every open/close cycle, and because a topology rebuild absorbs and
+    /// re-creates every doorway, building a wall anywhere on the map used to run one such cycle per
+    /// door.
+    /// </summary>
+    private int CollectSplitSources(NativeArray<DynamicFaceRequest> faces)
+    {
+      int count = 0;
+      if (!faces.IsCreated) return 0;
+
+      for (int i = 0; i < faces.Length; i++)
+      {
+        var req = faces[i];
+        int other = req.NeighborRegion;
+
+        // Same filter as CollectAbsorbTargets: only static rooms lend volume. The sentinel is an
+        // infinite reservoir and a sibling doorway cell is itself borrowed space, so neither can.
+        if (other < 0 || other >= State.SimRegionCount) continue;
+
+        float weight = req.Permeability * req.SurfaceArea;
+        if (weight <= 0f || float.IsNaN(weight) || float.IsInfinity(weight)) continue;
+
+        count = AddCouplingWeight(other, weight, count);
+      }
+
+      return count;
+    }
+
+    /// <summary>
+    /// Adds one face's coupling into the scratch, merging a room reachable across more than one face
+    /// into a single entry with the weights summed. Returns the new count.
+    /// </summary>
+    private int AddCouplingWeight(int other, float weight, int count)
+    {
+      for (int i = 0; i < count; i++)
+      {
+        if (couplingTargets[i] == other)
+        {
+          couplingWeights[i] += weight;
+          return count;
+        }
+      }
+
+      if (count < couplingTargets.Length)
+      {
+        couplingTargets[count] = other;
+        couplingWeights[count] = weight;
+        count++;
+      }
+
+      return count;
+    }
+
+    /// <summary>
+    /// Hands a detached region's gas back to every room it bordered, in proportion to the coupling
+    /// that filled it.
+    ///
+    /// A doorway exchanges with both rooms while the door stands open and settles somewhere between
+    /// them, pulled hardest by whichever side is colder — it holds one cell of gas and, correctly,
+    /// no structural mass to resist. Emptying all of that into the single split-time donor moved a
+    /// doorway-volume of the coldest neighbour's air into whichever room merely happened to have the
+    /// highest pressure when the door opened, every time a door cycled, with nothing ever flowing
+    /// the other way. That ratchet cooled the receiving room a little on every close regardless of
+    /// which side was warmer, and showed up in the heat audit as a one-tick temperature drop far
+    /// larger than any conduction step.
+    ///
+    /// Each share is blended mole-weighted into its own target, so energy is conserved per region
+    /// rather than only in aggregate.
+    /// </summary>
+    private void DistributeDetachedGas(int dynRegIdx, long dynTotal, int targetCount)
+    {
+      float totalWeight = 0f;
+      int heaviest = 0;
+      for (int i = 0; i < targetCount; i++)
+      {
+        totalWeight += couplingWeights[i];
+        if (couplingWeights[i] > couplingWeights[heaviest]) heaviest = i;
+        absorbShares[i] = 0;
+      }
+
+      if (totalWeight <= 0f)
+        return;
+
+      // ── Hand the borrowed volume back on the same weights as the gas ──
+      //
+      // SplitDetached carved this volume out of these rooms; returning it anywhere else — or not at
+      // all, which is what used to happen — changes their density and starts a refill transient that
+      // the thermal path then charges as compression heating. Volume and gas must travel together or
+      // neither room ends at the density it lent from.
+      //
+      // The weights are recomputed from the built faces rather than remembered from the split. They
+      // agree unless a face's permeability changed while the door stood open, and any residue is
+      // bounded by one cell and erased by the next topology rebuild, which reconstructs RegionVolumes
+      // from cells (AtmosphereGridBuilder). Storing them per slot would make it exact; not worth a
+      // buffer change unless an audit shows drift.
+      float dynVolume = State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx];
+      if (dynVolume > 0f)
+      {
+        float volAssigned = 0f;
+        for (int i = 0; i < targetCount; i++)
+        {
+          if (i == heaviest) continue;
+
+          float share = dynVolume * (couplingWeights[i] / totalWeight);
+          volAssigned += share;
+          State.RegionPhysicsBuffer.RegionVolumes[couplingTargets[i]] += share;
+        }
+
+        // Heaviest takes the remainder, so the volume returned is exactly the volume lent.
+        State.RegionPhysicsBuffer.RegionVolumes[couplingTargets[heaviest]] += dynVolume - volAssigned;
+      }
+
+      for (int g = 0; g < State.GasCount; g++)
+      {
+        int dynIdx = State.GetRegionUMoleIndex(g, dynRegIdx);
+        long amount = State.RegionGasComposition.uMoles[dynIdx];
+        if (amount == 0) continue;
+
+        long assigned = 0;
+        for (int i = 0; i < targetCount; i++)
+        {
+          if (i == heaviest) continue;
+
+          long share = (long)(amount * (couplingWeights[i] / totalWeight));
+          if (share <= 0) continue;
+
+          assigned += share;
+          absorbShares[i] += share;
+          State.RegionGasComposition.uMoles[State.GetRegionUMoleIndex(g, couplingTargets[i])] += share;
+        }
+
+        // The heaviest-weighted target takes whatever the divisions left over, so rounding can
+        // neither create nor destroy µmol.
+        long rest = amount - assigned;
+        absorbShares[heaviest] += rest;
+        State.RegionGasComposition.uMoles[State.GetRegionUMoleIndex(g, couplingTargets[heaviest])] += rest;
+
+        State.RegionGasComposition.uMoles[dynIdx] = 0;
+      }
+
+      float tDyn = State.RegionPhysicsBuffer.TemperatureK[dynRegIdx];
+      for (int i = 0; i < targetCount; i++)
+      {
+        long received = absorbShares[i];
+        if (received <= 0) continue;
+
+        int target = couplingTargets[i];
+        long targetTotal = State.RegionGasComposition.TotalUMoles[target];
+        State.RegionGasComposition.TotalUMoles[target] = targetTotal + received;
+
+        float combined = (float)(targetTotal + received);
+        if (combined > 1e-6f)
+        {
+          float tTarget = State.RegionPhysicsBuffer.TemperatureK[target];
+          State.RegionPhysicsBuffer.TemperatureK[target] =
+            (tDyn * received + tTarget * targetTotal) / combined;
+        }
+
+        // See SplitDetached: volume changed here too, and a quiescent region skips the derived
+        // physics that depend on it.
+        State.RegionStates.ActiveTicks[target] = HysteresisTicks;
+      }
+
+      State.RegionGasComposition.TotalUMoles[dynRegIdx] = 0;
+    }
 
     private void AbsorbRegion(int dynRegIdx)
     {
@@ -639,35 +1187,45 @@ namespace SolarWeb.Pneuma.Simulation
 
       int worldIdx = State.DynamicRegions.WorldIdx[slot];
 
-      // ── Merge gas back to parent ──────────────────────────────────────
+      // A detached region (SplitDetached) borrowed both volume and gas from the rooms it opens
+      // between, so both go back — but through DistributeDetachedGas on the coupling weights, not to
+      // the nominal parent, because more than one room may have lent. Structural mass genuinely was
+      // never any room's and is still not credited back. Either way the cell returns to being
+      // unsimulated rather than becoming part of the parent.
+      bool detached = State.DynamicRegions.Detached[slot] == 1;
+
+      // ── Merge gas back ────────────────────────────────────────────────
       long dynTotal = State.RegionGasComposition.TotalUMoles[dynRegIdx];
-      long parentTotal = State.RegionGasComposition.TotalUMoles[parentRegIdx];
 
-      for (int g = 0; g < State.GasCount; g++)
-      {
-        int dynIdx = State.GetRegionUMoleIndex(g, dynRegIdx);
-        int parentIdx = State.GetRegionUMoleIndex(g, parentRegIdx);
+      // A detached region borders rooms it was never part of, so it must not empty into just one of
+      // them — see DistributeDetachedGas. Everything else (ProcessSplit's cells, holders) genuinely
+      // belongs to its parent and goes straight back there.
+      int targetCount = detached ? CollectAbsorbTargets(slot, dynRegIdx) : 0;
 
-        State.RegionGasComposition.uMoles[parentIdx] += State.RegionGasComposition.uMoles[dynIdx];
-        State.RegionGasComposition.uMoles[dynIdx] = 0;
-      }
-
-      State.RegionGasComposition.TotalUMoles[parentRegIdx] += dynTotal;
-      State.RegionGasComposition.TotalUMoles[dynRegIdx] = 0;
-
-      // ── Merge temperature (mole-weighted to conserve thermal energy) ──
-      float totalMoles = (float)(dynTotal + parentTotal);
-      if (totalMoles > 1e-6f)
-      {
-        float tDyn = State.RegionPhysicsBuffer.TemperatureK[dynRegIdx];
-        float tParent = State.RegionPhysicsBuffer.TemperatureK[parentRegIdx];
-        State.RegionPhysicsBuffer.TemperatureK[parentRegIdx] =
-          (tDyn * dynTotal + tParent * parentTotal) / totalMoles;
-      }
+      if (targetCount > 0)
+        DistributeDetachedGas(dynRegIdx, dynTotal, targetCount);
+      else
+        MergeGasInto(dynRegIdx, parentRegIdx, dynTotal);
 
       // ── Restore parent volume and structural capacity ─────────────────
-      float cellVol = State.WorldPhysicsBuffer.CellVolumes[worldIdx];
-      State.RegionPhysicsBuffer.RegionVolumes[parentRegIdx] += cellVol;
+      //
+      // A detached region with coupled rooms returned its volume inside DistributeDetachedGas, spread
+      // over every room that lent it. Everything else goes to the single parent:
+      //   - a ProcessSplit cell genuinely belongs to one parent, so its cell volume goes back;
+      //   - a detached region that found no coupled room was drawn entirely from its donor by
+      //     SplitDetached's fallback, so it must be returned the same way or the volume simply leaks.
+      if (!detached)
+      {
+        float cellVol = State.WorldPhysicsBuffer.CellVolumes[worldIdx];
+        State.RegionPhysicsBuffer.RegionVolumes[parentRegIdx] += cellVol;
+        State.RegionStates.ActiveTicks[parentRegIdx] = HysteresisTicks;
+      }
+      else if (targetCount == 0)
+      {
+        State.RegionPhysicsBuffer.RegionVolumes[parentRegIdx] +=
+          State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx];
+        State.RegionStates.ActiveTicks[parentRegIdx] = HysteresisTicks;
+      }
 
       float dynECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx];
       float parentECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx];
@@ -693,13 +1251,9 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[parentRegIdx] = blended;
       }
 
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[parentRegIdx] +=
-        State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx];
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[parentRegIdx] +=
-        State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx];
-
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx] += dynECap;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx] += dynICap;
+      // The parent's capacities and films are not added back here: they are rebuilt from cells once
+      // WorldToRegionIndex returns the cell to it, below. The capacity-weighted blend above is what
+      // conserves the structure's energy across the merge.
 
       // Reset dynamic slot physics
       State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx] = 0f;
@@ -733,20 +1287,56 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.WorldIdx[slot] = -1;
       State.DynamicRegions.FaceStart[slot] = 0;
       State.DynamicRegions.FaceCount[slot] = 0;
+      State.DynamicRegions.Detached[slot] = 0;
+
+      // Region-range passes stop at LiveRegionEnd, so a slot above the high-water mark is never
+      // re-synced. Clear the derived state the sync would otherwise have zeroed, so a reused slot
+      // (or anything reading the pool) never sees the previous occupant's pressure or composition.
+      State.RegionGasComposition.PressureKpa[dynRegIdx] = 0f;
+      State.RegionGasComposition.PreviousPressureKpa[dynRegIdx] = 0f;
+      State.RegionGasComposition.InvTotalUMoles[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.AverageMolarMass[dynRegIdx] = 28.97f; // what the sync writes for an empty region
+      State.RegionPhysicsBuffer.PreviousTemperatureK[dynRegIdx] = 0f;
+      for (int g = 0; g < State.GasCount; g++)
+        State.RegionPhysicsBuffer.MolarFractions[g * State.RegionStride + dynRegIdx] = 0f;
+
+      while (State.DynRegionHighWater > 0 && State.DynamicRegions.Parent[State.DynRegionHighWater - 1] < 0)
+        State.DynRegionHighWater--;
 
       // ── Restore world-to-region lookup ────────────────────────────────
-      State.GridLookups.WorldToRegionIndex[worldIdx] = parentRegIdx;
+      // A detached cell was never the donor's, so it goes back to the sentinel — the value every
+      // unsimulated cell carries. Handing it to the donor instead would permanently graft a doorway
+      // onto whichever room happened to fill it.
+      State.GridLookups.WorldToRegionIndex[worldIdx] =
+        detached ? State.SentinelRegionIndex : parentRegIdx;
 
-      // The cell is the parent's again, so its roof/floor must go back into the parent's aggregate.
-      // Must follow the WorldToRegionIndex restore above — the recompute reads it to decide which
-      // cells still belong to the dynamic pool.
-      MarkParentEnvironmentFacesDirty(parentRegIdx);
+      if (!detached)
+      {
+        // The cell is the parent's again, so its roof/floor must go back into the parent's aggregate —
+        // both its faces and its structure. Must follow the WorldToRegionIndex restore above: both
+        // recomputes read it to decide which cells still belong to the dynamic pool. A detached cell is
+        // in no region's cell-pair list and held no structure, so there is nothing to restore.
+        MarkParentEnvironmentFacesDirty(parentRegIdx);
+        RegionStructureAggregator.RecomputeRegion(State, parentRegIdx);
+      }
 
       State.DynRegionCount = Math.Max(0, State.DynRegionCount - 1);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
+    /// <summary>Counts a newly activated slot and raises the pool high-water mark to cover it.</summary>
+    private void MarkSlotLive(int slot)
+    {
+      State.DynRegionCount++;
+      if (slot + 1 > State.DynRegionHighWater)
+        State.DynRegionHighWater = slot + 1;
+    }
+
+    /// <summary>
+    /// Lowest free slot first, which keeps live regions packed against the start of the pool and the
+    /// high-water mark (and so every region-range pass) as small as possible.
+    /// </summary>
     private int FindFreeSlot()
     {
       for (int s = 0; s < AtmosphereGrid.MaxDynRegions; s++)
@@ -776,6 +1366,11 @@ namespace SolarWeb.Pneuma.Simulation
       // those jobs write past a zero-length allocation and corrupt adjacent native memory.
       if (State.DynamicFaces.RadiativeFlux.Length != thermalFluxLength)
         State.DynamicFaces.RadiativeFlux.Resize(thermalFluxLength, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+
+      // Written by the dynamic ComputeEnclosingFaceThermalFlux and read by ApplyDynamicSolidThermalFlux;
+      // same sizing rule, same consequence if it lags.
+      if (State.DynamicFaces.SolidThermalFlux.Length != thermalFluxLength)
+        State.DynamicFaces.SolidThermalFlux.Resize(thermalFluxLength, Unity.Collections.NativeArrayOptions.UninitializedMemory);
     }
   }
 }

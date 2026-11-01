@@ -6,34 +6,26 @@ using SolarWeb.Pneuma.MathA;
 
 namespace SolarWeb.Pneuma.Jobs.Diffusion
 {
+  /// <summary>
+  /// Applies convective counterflow across dynamic faces to the gas on each side. Sequential: dynamic
+  /// faces are few and can write into static regions already touched by ApplyRegionThermalFlux.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ApplyDynamicThermalFlux : IJob
   {
     [ReadOnly] public NativeArray<int> FaceRegionA;
     [ReadOnly] public NativeArray<int> FaceRegionB;
     [ReadOnly] public NativeArray<float> FaceThermalFlux;
-    [ReadOnly] public NativeArray<float> FaceRadiativeFlux;
 
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
-    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
-    [ReadOnly] public NativeArray<float> InternalMassThermalCapacity;
-    [ReadOnly] public NativeArray<int> RegionToRoomIndex;
-
     public NativeArray<float> TemperatureK;
 
     public int FaceCount;
     public int SentinelRegionIndex;
-    public int DynamicRegionPoolStart;
 
-    float GetStructuralCap(int regionIdx)
-    {
-      if (regionIdx < 0 || regionIdx == SentinelRegionIndex || !EnclosingThermalCapacity.IsCreated || regionIdx >= EnclosingThermalCapacity.Length)
-        return 0f;
-      return EnclosingThermalCapacity[regionIdx] + InternalMassThermalCapacity[regionIdx];
-    }
     public void Execute()
     {
       for (int fIdx = 0; fIdx < FaceCount; fIdx++)
@@ -44,51 +36,114 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         if (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
           continue;
 
-        float flux = FaceThermalFlux[fIdx] + FaceRadiativeFlux[fIdx];
+        float flux = FaceThermalFlux[fIdx];
         if (flux == 0f) continue;
 
-        // Only the true sentinel is an infinite reservoir; virtual holder/pipe regions
-        // (RegionToRoomIndex == -1) are finite and must still exchange with the sentinel.
         bool aIsSentinel = (iA == SentinelRegionIndex || iA < 0);
         bool bIsSentinel = (iB == SentinelRegionIndex || iB < 0);
 
-        if (MixtureMolarCp.IsCreated && TotalUMoles.IsCreated && RegionVolumes.IsCreated)
-        {
-          // Read the sentinel's real outdoor temperature for a sentinel side so ΔT reflects
-          // the actual region-vs-outdoor gap rather than collapsing to zero.
-          float tA = aIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iA];
-          float tB = bIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iB];
+        // Re-clamped against the live temperatures: faces are applied one after another, so an earlier
+        // face may already have moved one of these regions toward the other.
+        float tA = aIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iA];
+        float tB = bIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iB];
 
-          float capA = 0f;
-          float capB = 0f;
+        float capA = aIsSentinel ? 0f
+          : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA);
+        float capB = bIsSentinel ? 0f
+          : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB);
 
-          if (!aIsSentinel && iA >= 0 && iA < MixtureMolarCp.Length)
-          {
-            capA = ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA, GetStructuralCap(iA));
-          }
-
-          if (!bIsSentinel && iB >= 0 && iB < MixtureMolarCp.Length)
-          {
-            capB = ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB, GetStructuralCap(iB));
-          }
-
-          float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
-          flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
-        }
+        float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+        flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
 
         if (!aIsSentinel)
         {
           float temp = TemperatureK[iA];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], -flux, GetStructuralCap(iA));
+          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], -flux);
           TemperatureK[iA] = temp;
         }
 
         if (!bIsSentinel)
         {
           float temp = TemperatureK[iB];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], flux, GetStructuralCap(iB));
+          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], flux);
           TemperatureK[iB] = temp;
         }
+      }
+    }
+  }
+
+  /// <summary>
+  /// Applies solid conduction and radiation across dynamic faces to the node carrying each side, the
+  /// dynamic counterpart of ApplyEnclosingFaceThermalFlux. Sequential for the same reason as
+  /// <see cref="ApplyDynamicThermalFlux"/>, and must run after the static apply.
+  /// </summary>
+  [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
+  public struct ApplyDynamicSolidThermalFlux : IJob
+  {
+    [ReadOnly] public NativeArray<int> FaceRegionA;
+    [ReadOnly] public NativeArray<int> FaceRegionB;
+    [ReadOnly] public NativeArray<byte> FaceType;
+    [ReadOnly] public NativeArray<float> FaceSolidThermalFlux;
+    [ReadOnly] public NativeArray<float> FaceRadiativeFlux;
+
+    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+    [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+
+    public NativeArray<float> TemperatureK;
+    public NativeArray<float> EnclosingTemperatureK;
+
+    public int FaceCount;
+    public int SentinelRegionIndex;
+
+    public void Execute()
+    {
+      for (int fIdx = 0; fIdx < FaceCount; fIdx++)
+      {
+        int iA = FaceRegionA[fIdx];
+        int iB = FaceRegionB[fIdx];
+
+        if (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
+          continue;
+
+        float solid = FaceSolidThermalFlux[fIdx];
+        float radiative = FaceRadiativeFlux[fIdx];
+        if (solid == 0f && radiative == 0f) continue;
+
+        bool vessel = FaceType[fIdx] == ThermalMath.VesselFaceType;
+
+        ApplyToSide(iA, -solid, -radiative, false);
+        ApplyToSide(iB, solid, radiative, vessel);
+      }
+    }
+
+    private void ApplyToSide(int region, float solidJoules, float radiativeJoules, bool isAirSideOfVessel)
+    {
+      if (region < 0 || region >= SentinelRegionIndex) return;
+
+      float shellCapacity = EnclosingThermalCapacity[region];
+      float shellJoules = 0f;
+      float gasJoules = 0f;
+
+      if (ThermalMath.UsesShellNode(shellCapacity, isAirSideOfVessel)) shellJoules += solidJoules;
+      else gasJoules += solidJoules;
+
+      if (ThermalMath.UsesShellNode(shellCapacity, false)) shellJoules += radiativeJoules;
+      else gasJoules += radiativeJoules;
+
+      if (shellJoules != 0f)
+      {
+        float shellTemp = EnclosingTemperatureK[region];
+        ThermalMath.ApplyStructureHeat(ref shellTemp, shellCapacity, shellJoules);
+        EnclosingTemperatureK[region] = shellTemp;
+      }
+
+      if (gasJoules != 0f)
+      {
+        float gasTemp = TemperatureK[region];
+        ThermalMath.ApplyHeat(ref gasTemp, (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], gasJoules);
+        TemperatureK[region] = gasTemp;
       }
     }
   }

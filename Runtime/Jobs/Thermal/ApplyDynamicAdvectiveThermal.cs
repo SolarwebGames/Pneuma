@@ -17,8 +17,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
   /// temperature reads so every face sees the same pre-tick state regardless of
   /// the order faces are processed.
   ///
-  /// Runs in two passes so that adiabatic expansion cooling is charged once per region
-  /// against its NET outflow, matching <see cref="ApplyRegionAdvectiveThermal"/>. Charging it
+  /// Runs in two passes so that flow work is charged once per region against its NET flow,
+  /// matching <see cref="ApplyRegionAdvectiveThermal"/>. Charging it
   /// per outbound face instead over-cools any region that is merely being flushed — gas in on
   /// one face, out on the others, net mass change ~0 — because the term scales with absolute
   /// temperature (~293 K) while the advective warming it competes with scales only with the
@@ -42,9 +42,6 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
 
-    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
-    [ReadOnly] public NativeArray<float> InternalMassThermalCapacity;
-
     public NativeArray<float> TemperatureK;
 
     // Per-region mass-balance scratch, owned by DynamicRegionBuffer. Entered zeroed and left
@@ -60,12 +57,6 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     public int DynamicRegionPoolStart;
     public float TimeStep;
 
-    float GetStructuralCap(int regionIdx)
-    {
-      if (regionIdx < 0 || regionIdx == SentinelRegionIndex || !EnclosingThermalCapacity.IsCreated || regionIdx >= EnclosingThermalCapacity.Length)
-        return 0f;
-      return EnclosingThermalCapacity[regionIdx] + InternalMassThermalCapacity[regionIdx];
-    }
     /// <summary>
     /// Records a region as participating in this tick's dynamic-face mass balance, so pass 2
     /// visits it exactly once. The sentinel is excluded: it is an infinite reservoir pinned to
@@ -118,7 +109,6 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         float pumpRate = FaceActivePumpRate[fIdx];
         sbyte flowDir = FaceFlowDirection[fIdx];
-        float maxPumpPressure = FaceMaxPumpPressureKpa[fIdx];
 
         // Add pump work heating
         if (pumpRate > 0f && flowDir != 0)
@@ -138,7 +128,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
                     pDest, pSrc, tSrc, inflowUMoles, pumpRate, TimeStep, FaceMaxPumpPressureKpa[fIdx]);
 
                 float temp = TemperatureK[dest];
-                ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[dest], RegionVolumes[dest], MixtureMolarCp[dest], pumpWorkJ, GetStructuralCap(dest), inflowUMoles);
+                ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[dest], RegionVolumes[dest], MixtureMolarCp[dest], pumpWorkJ, inflowUMoles);
                 TemperatureK[dest] = temp;
             }
         }
@@ -164,31 +154,35 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         if (advJoules != 0f)
         {
           float temp = TemperatureK[receiving];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[receiving], RegionVolumes[receiving], MixtureMolarCp[receiving], advJoules, GetStructuralCap(receiving), movedUMoles);
+          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[receiving], RegionVolumes[receiving], MixtureMolarCp[receiving], advJoules, movedUMoles);
           TemperatureK[receiving] = temp;
         }
 
       }
 
-      // ── Pass 2: adiabatic expansion cooling, once per region against its NET outflow ──
+      // ── Pass 2: flow work, once per region against its NET flow ──
       // A region with balanced in- and outflow is being flushed, not decompressed, so it earns
-      // no cooling at all. Charging this per outbound face (as this job used to) multiplied the
+      // nothing at all. Charging this per outbound face (as this job used to) multiplied the
       // term by the region's face count and left flushed cells colder than the room they sit in.
+      //
+      // Signed and unguarded, matching ApplyRegionAdvectiveThermal: this is the R*T*dn term of the
+      // rigid-volume balance, complementary to the per-face enthalpy term rather than a duplicate of
+      // it. See CalculateFlowWorkJoules.
       for (int i = 0; i < TouchedRegions.Length; i++)
       {
         int reg = TouchedRegions[i];
 
-        float netOutflow = DepartingUMoles[reg] - ArrivingUMoles[reg];
-        if (netOutflow > 0f)
+        float arriving = ArrivingUMoles[reg];
+        float netInflow = arriving - DepartingUMoles[reg];
+        float workJoules = ThermalMath.CalculateFlowWorkJoules(
+            netInflow, (float)TotalUMoles[reg], TemperatureKSnapshot[reg], MixtureMolarCp[reg]);
+        if (workJoules != 0f)
         {
-          float expJoules = ThermalMath.CalculateExpansionCoolingJoules(
-              netOutflow, (float)TotalUMoles[reg], TemperatureKSnapshot[reg], MixtureMolarCp[reg]);
-          if (expJoules != 0f)
-          {
-            float tempSrc = TemperatureK[reg];
-            ThermalMath.ApplyHeat(ref tempSrc, (float)TotalUMoles[reg], RegionVolumes[reg], MixtureMolarCp[reg], expJoules, GetStructuralCap(reg));
-            TemperatureK[reg] = tempSrc;
-          }
+          float tempSrc = TemperatureK[reg];
+          // arriving matches the static job: divide by the capacity of the gas that ends up here,
+          // not the pre-tick snapshot.
+          ThermalMath.ApplyHeat(ref tempSrc, (float)TotalUMoles[reg], RegionVolumes[reg], MixtureMolarCp[reg], workJoules, arriving);
+          TemperatureK[reg] = tempSrc;
         }
 
         // Leave the scratch zeroed for the next tick.

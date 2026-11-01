@@ -11,6 +11,7 @@ namespace SolarWeb.Pneuma.Jobs.Sync
     [ReadOnly] public NativeArray<int> RegionToRoomIndex;
     [ReadOnly] public NativeArray<float> RegionVolumes;
     [ReadOnly] public NativeArray<float> RegionPressureKpa;
+    [ReadOnly] public NativeArray<float> RegionTemperatureK;
     [ReadOnly] public NativeArray<float> RegionRoomTempDeltas;
 
     [ReadOnly] public NativeArray<int> FaceRegionA;
@@ -18,6 +19,7 @@ namespace SolarWeb.Pneuma.Jobs.Sync
     [ReadOnly] public NativeArray<float> FaceMaxPressureDeltaKpa;
 
     public NativeArray<float> RoomWeightedPressure;
+    public NativeArray<float> RoomWeightedTemperature;
     public NativeArray<float> RoomTotalVolume;
     public NativeArray<float> RoomWeightedTempDelta;
     public NativeArray<float> RoomMinPressureRating;
@@ -34,6 +36,7 @@ namespace SolarWeb.Pneuma.Jobs.Sync
       for (int i = 0; i < RoomCount; i++)
       {
         RoomWeightedPressure[i] = 0;
+        RoomWeightedTemperature[i] = 0;
         RoomTotalVolume[i] = 0;
         RoomWeightedTempDelta[i] = 0;
         RoomMinPressureRating[i] = float.MaxValue;
@@ -49,6 +52,11 @@ namespace SolarWeb.Pneuma.Jobs.Sync
 
         float vol = RegionVolumes[rIdx];
         RoomWeightedPressure[roomIdx] += RegionPressureKpa[rIdx] * vol;
+        // Must stay in this loop, beside the volume it is divided by. Computing it separately is
+        // what produced the "room temperature sinks toward absolute zero" bug: the caller scanned
+        // only static regions while this loop counts the dynamic pool too, so a split cell's volume
+        // landed in the denominator with no temperature to match it.
+        RoomWeightedTemperature[roomIdx] += RegionTemperatureK[rIdx] * vol;
         RoomTotalVolume[roomIdx] += vol;
         RoomWeightedTempDelta[roomIdx] += RegionRoomTempDeltas[rIdx]; // This is already weighted in CalculateRoomTemperatureDeltas
       }

@@ -157,7 +157,12 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 			{
 				if (totalHeatGenerated_J != 0)
 				{
-					float airCapacity = MixtureMolarCp[rIdx] * (float)(totalUMol * 1e-6);
+					// Cv, not Cp: combustion releases heat into a rigid region, so the gas absorbing it
+					// cannot expand. Kept inline rather than calling GetRegionThermalCapacity because
+					// that helper adds a vacuum/structural floor, and a fire has no business being
+					// damped by the walls it has not reached yet. Cv = Cp - R is exact for every gas
+					// in the registry — see GetRegionThermalCapacity.
+					float airCapacity = math.max(1f, MixtureMolarCp[rIdx] - 8.314f) * (float)(totalUMol * 1e-6);
 					float capacity = airCapacity * AtmosphereCalc.GetTemperatureCapacityFactor(TemperatureK[rIdx]);
 
 					if (capacity > 1e-6f)

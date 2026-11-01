@@ -10,6 +10,13 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<int> FaceStart;
     public NativeArray<int> FaceCount;
 
+    // 1 for a region created by RegionGraphMutator.SplitDetached — a cell that belongs to no static
+    // region at all (a doorway), rather than one carved out of its parent. The donor is still
+    // recorded in Parent, because the gas has to come from and return to somewhere, but the cell's
+    // volume and structural capacity were never the donor's, so the merge must not credit them
+    // back and must return WorldToRegionIndex to the sentinel rather than to the donor.
+    public NativeArray<byte> Detached;
+
     // Fixed-capacity lists rather than NativeQueue: written via ParallelWriter.AddNoResize from
     // Burst jobs, drained/Cleared once per tick on the main thread. See AtmosphereEvents.cs for why.
     public NativeList<int> MergeQueue;
@@ -31,6 +38,7 @@ namespace SolarWeb.Pneuma.Grid
       WorldIdx = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
       FaceStart = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
       FaceCount = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
+      Detached = new NativeArray<byte>(maxDynRegions, Allocator.Persistent);
 
       // At most one merge request per dynamic region slot.
       MergeQueue = new NativeList<int>(maxDynRegions, Allocator.Persistent);
@@ -58,6 +66,7 @@ namespace SolarWeb.Pneuma.Grid
       if (WorldIdx.IsCreated) WorldIdx.Dispose();
       if (FaceStart.IsCreated) FaceStart.Dispose();
       if (FaceCount.IsCreated) FaceCount.Dispose();
+      if (Detached.IsCreated) Detached.Dispose();
 
       if (MergeQueue.IsCreated) MergeQueue.Dispose();
       if (PendingSplitWorldIndices.IsCreated) PendingSplitWorldIndices.Dispose();

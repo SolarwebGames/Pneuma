@@ -112,6 +112,12 @@ namespace SolarWeb.Pneuma.Simulation
             newGrid.TopologyBuffer.CellTopRadiativeConductivity[i] = config.CellTopRadiativeConductivity[i];
           if (config.CellBottomRadiativeConductivity != null)
             newGrid.TopologyBuffer.CellBottomRadiativeConductivity[i] = config.CellBottomRadiativeConductivity[i];
+          if (config.CellTopCapacity != null)
+            newGrid.TopologyBuffer.CellTopCapacity[i] = config.CellTopCapacity[i];
+          if (config.CellBottomCapacity != null)
+            newGrid.TopologyBuffer.CellBottomCapacity[i] = config.CellBottomCapacity[i];
+          if (config.CellRadiativeConductivity != null)
+            newGrid.TopologyBuffer.CellRadiativeConductivity[i] = config.CellRadiativeConductivity[i];
         }
       }
 
@@ -204,35 +210,6 @@ namespace SolarWeb.Pneuma.Simulation
         }
       }
 
-      bool[] isEnclosingCell = new bool[config.CellCount];
-      for (int f = 0; f < config.CellFaces.Count; f++)
-      {
-        var face = config.CellFaces[f];
-
-        if (face.CellA < 0 || face.CellA >= config.CellCount)
-        {
-          continue;
-        }
-
-        int regA = newGrid.GridLookups.WorldToRegionIndex[config.CellData[face.CellA].WorldIndex];
-
-        if (face.CellB < 0 || face.CellB >= config.CellCount)
-        {
-          if (regA >= 0 && regA != newGrid.SentinelRegionIndex)
-          {
-            isEnclosingCell[face.CellA] = true;
-          }
-          continue;
-        }
-
-        int regB = newGrid.GridLookups.WorldToRegionIndex[config.CellData[face.CellB].WorldIndex];
-        if (regA != regB)
-        {
-          isEnclosingCell[face.CellA] = true;
-          isEnclosingCell[face.CellB] = true;
-        }
-      }
-
       for (int i = 0; i < config.CellCount; i++)
       {
         var cell = config.CellData[i];
@@ -241,29 +218,14 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.WorldPhysicsBuffer.CellVolumes[cell.WorldIndex] = cell.CellProperties.Volume;
 
         ApplyStructuralProperties(newGrid, i, cell);
-
-        int regIdx = newGrid.GridLookups.WorldToRegionIndex[cell.WorldIndex];
-        if (regIdx >= 0 && regIdx < newGrid.SimRegionCount)
-        {
-          // A cell is also enclosing if it has exposed top/bottom boundaries
-          if (cell.Top.ThermalConductivity > 0 || cell.Top.FaceGasPermeability > 0 ||
-              cell.Bottom.ThermalConductivity > 0 || cell.Bottom.FaceGasPermeability > 0)
-          {
-            isEnclosingCell[i] = true;
-          }
-
-          if (isEnclosingCell[i])
-          {
-            newGrid.RegionPhysicsBuffer.EnclosingThermalCapacity[regIdx] += cell.CellProperties.ThermalCapacity;
-            newGrid.RegionPhysicsBuffer.EnclosingThermalConductance[regIdx] += cell.CellProperties.ThermalConductivity * 2.5f;
-          }
-          else
-          {
-            newGrid.RegionPhysicsBuffer.InternalMassThermalCapacity[regIdx] += cell.CellProperties.ThermalCapacity;
-            newGrid.RegionPhysicsBuffer.InternalMassThermalConductance[regIdx] += cell.CellProperties.ThermalConductivity * 2.5f;
-          }
-        }
       }
+
+      // Shell and internal mass come from the per-cell topology cache, through the same rebuild every
+      // incremental update uses, so the two can never disagree about which bucket a cell belongs to.
+      // This used to classify a region's edge cells' furniture as its "shell" — the walls, roof and floor
+      // held no heat at all — and the incremental path classified cells differently again, so capacity
+      // added under one rule was subtracted under the other.
+      RegionStructureAggregator.RecomputeAll(newGrid);
 
       for (int i = 0; i < config.RegionCount; i++)
       {
@@ -309,6 +271,7 @@ namespace SolarWeb.Pneuma.Simulation
           CellFlowDirX = newGrid.TopologyBuffer.CellFlowDirX,
           CellFlowDirZ = newGrid.TopologyBuffer.CellFlowDirZ,
           CellFlags = newGrid.TopologyBuffer.CellFlags,
+          CellRadiativeConductivity = newGrid.TopologyBuffer.CellRadiativeConductivity,
 
           CellTopPermeability = newGrid.TopologyBuffer.CellTopPermeability,
           CellTopConductivity = newGrid.TopologyBuffer.CellTopConductivity,
@@ -705,7 +668,11 @@ namespace SolarWeb.Pneuma.Simulation
 
     /// <summary>
     /// Distributes gas and temperature from a pre-rebuild snapshot into the new grid topology.
-    /// Gas is transferred count-proportionally (preserving mass). Temperature is set as a
+    /// Gas is transferred count-proportionally, exactly: the per-cell share is an integer division,
+    /// so the first cell of each old region to land somewhere valid also carries the remainder.
+    /// Without that the rebuild destroyed `total % cellCount` µmol per old region per gas, which the
+    /// conservation audit reported as a small, permanent, always-negative loss on every rebuild.
+    /// Temperature is set as a
     /// volume-weighted average of the old regions that contributed cells to each new region.
     /// RoomCurrentTemperatureK is also initialized so the first CalculateRoomTemperatureDeltas
     /// tick sees a correct (near-zero) delta rather than a spurious spike from a zero baseline.
@@ -722,7 +689,18 @@ namespace SolarWeb.Pneuma.Simulation
       float[] weightedEnclosingTemp = new float[newGrid.RegionStride];
       float[] weightedInternalMassTemp = new float[newGrid.RegionStride];
       float[] totalVol = new float[newGrid.RegionStride];
+
+      // Structure temperatures are weighted by the heat capacity each cell brings, not by its gas
+      // volume: a cell under a heavy roof or holding a machine carries far more structural heat than a
+      // bare one of the same volume, and volume weighting invented or destroyed the difference.
+      float[] totalShellWeight = new float[newGrid.RegionStride];
+      float[] totalInternalWeight = new float[newGrid.RegionStride];
       float[] maxBurnIntensity = new float[newGrid.RegionStride];
+
+      // One flag per OLD region: the first of its cells to reach a valid new region also carries the
+      // division remainder, so nothing is shaved off. Indexed by old region, not new, because the
+      // remainder belongs to the source total being divided.
+      bool[] remainderClaimed = new bool[snap.SimRegionCount];
 
       int worldLimit = System.Math.Min(snap.WorldCellCount, newGrid.WorldCellCount);
       for (int wIdx = 0; wIdx < worldLimit; wIdx++)
@@ -736,14 +714,36 @@ namespace SolarWeb.Pneuma.Simulation
         int cellCount = snap.RegionCellCounts[oldR];
         if (cellCount <= 0) continue;
 
-        // Gas: count-proportional share (preserves total mass across the region)
+        // Gas: count-proportional share, with the remainder handed to the first cell of this old
+        // region that gets here, so the division can neither create nor destroy µmol. Same technique
+        // as RegionGraphMutator.DistributeDetachedGas, where the heaviest-weighted target takes what
+        // the divisions left over.
+        //
+        // The divisor stays the OLD cell count on purpose. Cells that became walls are meant to lose
+        // their share here and have it re-added by the wall-cell path in TopologyMapper; dividing by
+        // a surviving-cell count instead would double-count against it.
+        bool takesRemainder = !remainderClaimed[oldR];
+        remainderClaimed[oldR] = true;
+
         for (int g = 0; g < snap.GasCount; g++)
         {
           int oldIdx = g * snap.RegionStride + oldR;
           int newIdx = newGrid.GetRegionUMoleIndex(g, newR);
-          long gasShare = snap.FlatUMoles[oldIdx] / cellCount;
-          long solidShare = snap.FlatSolidUMoles[oldIdx] / cellCount;
-          long liquidShare = snap.FlatLiquidUMoles[oldIdx] / cellCount;
+          long gasTotal = snap.FlatUMoles[oldIdx];
+          long solidTotal = snap.FlatSolidUMoles[oldIdx];
+          long liquidTotal = snap.FlatLiquidUMoles[oldIdx];
+
+          long gasShare = gasTotal / cellCount;
+          long solidShare = solidTotal / cellCount;
+          long liquidShare = liquidTotal / cellCount;
+
+          if (takesRemainder)
+          {
+            gasShare += gasTotal % cellCount;
+            solidShare += solidTotal % cellCount;
+            liquidShare += liquidTotal % cellCount;
+          }
+
           newGrid.RegionGasComposition.uMoles[newIdx] += gasShare;
           newGrid.RegionGasComposition.TotalUMoles[newR] += gasShare;
           newGrid.SolidComposition.uMoles[newIdx] += solidShare;
@@ -753,9 +753,17 @@ namespace SolarWeb.Pneuma.Simulation
         // Temperature: volume-weighted accumulation across contributing old regions
         float cellVol = newGrid.WorldPhysicsBuffer.CellVolumes[wIdx];
         weightedTemp[newR] += snap.TemperatureK[oldR] * cellVol;
-        weightedEnclosingTemp[newR] += snap.EnclosingTemperatureK[oldR] * cellVol;
-        weightedInternalMassTemp[newR] += snap.InternalMassTemperatureK[oldR] * cellVol;
         totalVol[newR] += cellVol;
+
+        // A cell with no structure of its own still carries its old region's structure temperature
+        // forward at a token weight, so a region of bare cells does not come out at 0 K.
+        var topo = newGrid.TopologyBuffer;
+        float shellWeight = System.Math.Max(1e-3f, topo.CellTopCapacity[wIdx] + topo.CellBottomCapacity[wIdx]);
+        float internalWeight = System.Math.Max(1e-3f, topo.CellThermalCapacity[wIdx]);
+        weightedEnclosingTemp[newR] += snap.EnclosingTemperatureK[oldR] * shellWeight;
+        weightedInternalMassTemp[newR] += snap.InternalMassTemperatureK[oldR] * internalWeight;
+        totalShellWeight[newR] += shellWeight;
+        totalInternalWeight[newR] += internalWeight;
 
         // Burn state: track the maximum intensity seen from any contributing old region
         if (snap.IsBurning[oldR])
@@ -774,8 +782,8 @@ namespace SolarWeb.Pneuma.Simulation
         if (regionReceivedState != null && r < regionReceivedState.Length) regionReceivedState[r] = true;
 
         float t = weightedTemp[r] / totalVol[r];
-        float et = weightedEnclosingTemp[r] / totalVol[r];
-        float it = weightedInternalMassTemp[r] / totalVol[r];
+        float et = weightedEnclosingTemp[r] / totalShellWeight[r];
+        float it = weightedInternalMassTemp[r] / totalInternalWeight[r];
 
         newGrid.RegionPhysicsBuffer.TemperatureK[r] = t;
         newGrid.RegionPhysicsBuffer.PreviousTemperatureK[r] = t;

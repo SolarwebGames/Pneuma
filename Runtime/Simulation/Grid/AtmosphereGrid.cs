@@ -25,6 +25,16 @@ namespace SolarWeb.Pneuma.Grid
     public int DynamicRegionPoolStart; // = SimRegionCount; first dynamic slot index
     public int DynRegionCount;         // number of currently live dynamic regions
 
+    /// <summary>
+    /// One past the highest live dynamic slot. Every slot at or above it is free and fully reset, so
+    /// region-range passes can stop at <see cref="LiveRegionEnd"/> instead of walking all
+    /// <see cref="MaxDynRegions"/> pool slots every tick. Maintained by RegionGraphMutator.
+    /// </summary>
+    public int DynRegionHighWater;
+
+    /// <summary>Exclusive end of the region range that can hold live gas (static + live dynamic). Excludes the sentinel.</summary>
+    public int LiveRegionEnd => DynamicRegionPoolStart + DynRegionHighWater;
+
     /// <summary>Sentinel cell index (= SimCellCount). Cells mapped here have no sim data.</summary>
     public int SentinelCellIndex => SimCellCount;
 

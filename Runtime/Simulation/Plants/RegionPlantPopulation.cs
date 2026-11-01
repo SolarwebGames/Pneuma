@@ -17,6 +17,20 @@ namespace SolarWeb.Pneuma.Grid
     public NativeList<int> CountGrowing;
     public NativeList<int> CountSowing;
 
+    /// <summary>
+    /// Sum of RimWorld's Plant.GrowthRate over the group — the product of the fertility,
+    /// temperature, light, noxious haze and drought factors, and zero when blighted, out of season
+    /// or below growMinGlow. Drives the forward (photosynthetic) direction of the reaction, so gas
+    /// exchange tracks actual carbon fixation and stops in the dark.
+    /// </summary>
+    public NativeList<float> SumGrowthRate;
+
+    /// <summary>
+    /// Sum of Plant.Growth (0..1 maturity) over the group, used as a standing-biomass proxy.
+    /// Drives respiration, which continues whether or not the plant is growing.
+    /// </summary>
+    public NativeList<float> SumBiomass;
+
     public void Initialize(int regionStride, int profileCount)
     {
       int initialCapacity = regionStride * profileCount;
@@ -27,6 +41,8 @@ namespace SolarWeb.Pneuma.Grid
       CountMature = new NativeList<int>(initialCapacity, Allocator.Persistent);
       CountGrowing = new NativeList<int>(initialCapacity, Allocator.Persistent);
       CountSowing = new NativeList<int>(initialCapacity, Allocator.Persistent);
+      SumGrowthRate = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      SumBiomass = new NativeList<float>(initialCapacity, Allocator.Persistent);
     }
 
     public void Dispose()
@@ -38,6 +54,8 @@ namespace SolarWeb.Pneuma.Grid
       if (CountMature.IsCreated) CountMature.Dispose();
       if (CountGrowing.IsCreated) CountGrowing.Dispose();
       if (CountSowing.IsCreated) CountSowing.Dispose();
+      if (SumGrowthRate.IsCreated) SumGrowthRate.Dispose();
+      if (SumBiomass.IsCreated) SumBiomass.Dispose();
     }
   }
 }

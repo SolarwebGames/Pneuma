@@ -36,6 +36,15 @@ namespace SolarWeb.Pneuma.Grid
     /// <summary>Sensitivity to chemical hazards (Corrosiveness/BioInterference).</summary>
     public NativeArray<float> ChemicalTolerance;
 
+    /// <summary>Reaction turnover in µMol/s for a fully grown plant at GrowthRate 1.0. Each
+    /// reagent's flux is this scaled by its molarRatio, so O2 output falls out of the stoichiometry
+    /// rather than needing its own field.</summary>
+    public NativeArray<float> ReactionRateUMolPerSecond;
+
+    /// <summary>Respiration as a fraction of peak turnover, charged continuously against standing
+    /// biomass. Runs the reaction backwards, so an unlit plant is a net O2 consumer.</summary>
+    public NativeArray<float> RespirationFraction;
+
     /// <summary>Per-profile effective Corrosiveness, indexed [profileIdx * GasCount + gasId].
     /// Gases scoring below hazardThreshold are zeroed so they contribute no chemical stress.</summary>
     public NativeArray<float> EffectiveCorrosiveness;
@@ -61,6 +70,8 @@ namespace SolarWeb.Pneuma.Grid
       OutputCounts.Resize(profileCount);
       RadiationAffinity.Resize(profileCount);
       ChemicalTolerance.Resize(profileCount);
+      ReactionRateUMolPerSecond.Resize(profileCount);
+      RespirationFraction.Resize(profileCount);
       // Mark all slots as unused (-1); NativeArray zero-initialises by default
       for (int i = 0; i < slots; i++) { InputGasIds[i] = -1; OutputGasIds[i] = -1; }
     }
@@ -78,6 +89,8 @@ namespace SolarWeb.Pneuma.Grid
       OutputCounts.SafeDispose();
       RadiationAffinity.SafeDispose();
       ChemicalTolerance.SafeDispose();
+      ReactionRateUMolPerSecond.SafeDispose();
+      RespirationFraction.SafeDispose();
       EffectiveCorrosiveness.SafeDispose();
       EffectiveBioInterference.SafeDispose();
     }
