@@ -11,5 +11,12 @@ namespace SolarWeb.Pneuma.Data
 		public float InternalMassTemperatureK;
 		public float MaxPressureKpa;
 		public List<int> RegionCells;
+
+		/// <summary>
+		/// True for a region made of map cells (a room, the limbo region): its liquid and solid sit on
+		/// the floor as puddles and ice and do not ride the air between regions. False for virtual
+		/// regions such as pipe networks and vessels. See RegionPhysicsBuffer.SettledCondensate.
+		/// </summary>
+		public bool SettledCondensate;
 	}
 }

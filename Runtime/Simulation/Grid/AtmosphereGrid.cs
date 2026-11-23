@@ -45,6 +45,9 @@ namespace SolarWeb.Pneuma.Grid
     public int SentinelRegionIndex;
 
     public int GasCount;
+
+    /// <summary>Per gas, liquid molar volume (m^3/mol), for RecalculateRegionPressure's gas volume.</summary>
+    public float[] GasLiquidMolarVolume = System.Array.Empty<float>();
     public int MapWidth;
     public int MapHeight;
     public int Stride;
@@ -102,8 +105,21 @@ namespace SolarWeb.Pneuma.Grid
       }
       RegionGasComposition.TotalUMoles[regionIdx] = totalUMoles;
 
+      // Liquid takes room from the gas, as in SyncAndPrecomputeRegions.
+      float liquidVolume = 0f;
+      if (LiquidComposition.uMoles.IsCreated)
+      {
+        for (int g = 0; g < GasCount && g < GasLiquidMolarVolume.Length; g++)
+        {
+          long l = LiquidComposition.uMoles[GetRegionUMoleIndex(g, regionIdx)];
+          if (l > 0) liquidVolume += l * 1e-6f * GasLiquidMolarVolume[g];
+        }
+      }
+      if (RegionPhysicsBuffer.LiquidVolumeM3.IsCreated) RegionPhysicsBuffer.LiquidVolumeM3[regionIdx] = liquidVolume;
+      double gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, liquidVolume);
+
       double moles = totalUMoles / 1e6;
-      double pressurePa = (moles * SolarWeb.Pneuma.Constants.AtmosphereConstants.R * RegionPhysicsBuffer.TemperatureK[regionIdx]) / volume;
+      double pressurePa = (moles * SolarWeb.Pneuma.Constants.AtmosphereConstants.R * RegionPhysicsBuffer.TemperatureK[regionIdx]) / gasVolume;
       RegionGasComposition.PressureKpa[regionIdx] = (float)(pressurePa / 1000.0);
     }
 

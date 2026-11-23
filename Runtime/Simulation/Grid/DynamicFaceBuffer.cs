@@ -29,6 +29,7 @@ namespace SolarWeb.Pneuma.Grid
 
     public NativeList<float> GasFlux;
     public NativeList<float> TotalGasFlux;
+    public NativeList<float> TotalHeatCapFlux;
 
     /// <summary>Convective counterflow between the gas on each side, J per tick.</summary>
     public NativeList<float> ThermalFlux;
@@ -65,6 +66,7 @@ namespace SolarWeb.Pneuma.Grid
 
       GasFlux = new NativeList<float>(initialCapacity * gasCount, Allocator.Persistent);
       TotalGasFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      TotalHeatCapFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
       ThermalFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
       RadiativeFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
       SolidThermalFlux = new NativeList<float>(initialCapacity, Allocator.Persistent);
@@ -172,6 +174,7 @@ namespace SolarWeb.Pneuma.Grid
 
       if (GasFlux.IsCreated) GasFlux.Dispose();
       if (TotalGasFlux.IsCreated) TotalGasFlux.Dispose();
+      if (TotalHeatCapFlux.IsCreated) TotalHeatCapFlux.Dispose();
       if (ThermalFlux.IsCreated) ThermalFlux.Dispose();
       if (RadiativeFlux.IsCreated) RadiativeFlux.Dispose();
       if (SolidThermalFlux.IsCreated) SolidThermalFlux.Dispose();

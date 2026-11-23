@@ -1,5 +1,5 @@
 using Unity.Mathematics;
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 
 namespace SolarWeb.Pneuma.MathA
 {
@@ -52,15 +52,32 @@ namespace SolarWeb.Pneuma.MathA
     /// ComputeStructureAndMassGasThermalExchange. This once added their capacity here as well, which
     /// counted every room's structure twice and made its air answer heaters, vents and leaks as
     /// sluggishly as solid walls. Use <see cref="GetStructureThermalCapacity"/> for those nodes.
+    ///
+    /// Liquid and solid held in the region DO belong here: the model keeps them at the gas node's
+    /// temperature, so they must take their share of any heat it receives. Pass their capacity as
+    /// <paramref name="condensedCapacity"/> (RegionPhysicsBuffer.CondensedHeatCapacity). Without it
+    /// a tank's water pool had no thermal mass at all: evaporating 2 mol out of a 10,000 mol pool
+    /// chilled the gas above it by 15 K, where the real pool (~750 kJ/K) would barely move.
     /// </summary>
-    public static float GetRegionThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK)
+    public static float GetRegionThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK,
+                                                 float condensedCapacity = 0f)
     {
       float moles = totalUMoles / 1_000_000f;
       // Floor guards a degenerate mixture; it cannot bind on a real gas (monatomic Cv is 12.5).
       float mixtureMolarCv = math.max(1f, mixtureMolarCp - 8.314f);
       float airCapacity = mixtureMolarCv * moles;
       float vacuumCapacity = (volume / 2.5f) * VacuumCapacityPerCellJK;
-      return (airCapacity + vacuumCapacity) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+      return (airCapacity + vacuumCapacity + math.max(0f, condensedCapacity)) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+    }
+
+    /// <summary>
+    /// Molar heat capacity (J/mol/K) credited to a species held as liquid or solid: 3R per atom, the
+    /// Dulong-Petit / Kopp estimate. Gives 74.8 for water against a measured 75.3 for the liquid. Gas
+    /// definitions carry no condensed-phase data, and this is close enough for the common species.
+    /// </summary>
+    public static float CondensedMolarHeatCapacity(int atomCount)
+    {
+      return 3f * 8.314462618f * math.max(1, atomCount);
     }
 
     /// <summary>
@@ -154,9 +171,11 @@ namespace SolarWeb.Pneuma.MathA
     /// as the resident count approaches zero, which is exactly the case of outside air rushing
     /// into a depressurized room.
     /// </param>
-    public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float arrivingUMoles = 0f)
+    /// <param name="condensedCapacity">Liquid and solid capacity (J/K); see <see cref="GetRegionThermalCapacity"/>.</param>
+    public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float arrivingUMoles = 0f,
+                                 float condensedCapacity = 0f)
     {
-      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK);
+      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, condensedCapacity);
 
       if (capacity > 1e-6f)
       {
@@ -328,16 +347,30 @@ namespace SolarWeb.Pneuma.MathA
     /// equilibrium it is exactly zero — which is what keeps regions able to reach an inactive
     /// state. A persistent velocity field would not have that property.
     ///
-    /// Calibration: for two equal adjacent regions the composition difference decays as
-    /// exp(-2Qt/V), so the e-folding time is tau = V / (2 * v * A * openness). 0.014 m/s targets
-    /// tau ~= 2 real minutes for a 25 m^3 region across a 3-cell-pair open face (7.5 m^2: cells
-    /// are 1 m wide and 2.5 m tall, so a vertical cell-to-cell face is 2.5 m^2). Scales inversely
-    /// and linearly with tau, so a measured tau 2x too slow means halving this.
+    /// Calibration: for two equal adjacent regions the difference decays as exp(-2Qt/V), so the
+    /// e-folding time is tau = V / (2 * v * A * openness). The target is tau ~= 2 real minutes for a
+    /// 25 m^3 region across a 3-cell-pair open face (7.5 m^2: cells are 1 m wide and 2.5 m tall, so a
+    /// vertical cell-to-cell face is 2.5 m^2), i.e. 25 / (2 * v * 7.5 * 1.0) = 119 s. Scales
+    /// inversely and linearly with tau, so a measured tau 2x too slow means halving this.
     ///
-    /// At this value the term sits at ~0.7% of the gradEquilLimit clamp in
-    /// ComputeRegionGasDiffusion, so it converges geometrically with no risk of gradient reversal.
+    /// This was 0.014 m/s, which did not deliver that target: the measured thermal e-folding time was
+    /// 211 s, 1.8x slow. Corrected to 0.025 by the scaling rule above (0.014 * 211/119 = 0.0248,
+    /// rounded to a clean figure). Measured tau at 0.025 is 130 s — the response to this constant is
+    /// close to linear but not exactly so, which is why the gate asserts a band rather than a point.
+    ///
+    /// The drift went unnoticed because the test that called itself the calibration gate seeded two
+    /// rooms 20 K apart at equal MOLES, so most of its progress came from the one-shot
+    /// pressure-equalisation flow work rather than from this term — it passed across a wide range of
+    /// eddy velocities. Heat_EqualizesBetweenRooms_WithinTargetTime now seeds from pressure
+    /// equilibrium and measures the e-folding time as a ratio across a window, so it responds to this
+    /// constant: it fails at 0.014 and passes at 0.025.
+    ///
+    /// At this value the term sits at ~1.2% of the gradEquilLimit clamp in
+    /// ComputeRegionGasDiffusion, so it still converges geometrically with no risk of gradient
+    /// reversal. Composition mixing is unaffected in practice — it is already dominated by molecular
+    /// diffusion and that clamp, and equalises well inside the 50 s sampling window either way.
     /// </summary>
-    public const float EddyExchangeVelocityMS = 0.014f;
+    public const float EddyExchangeVelocityMS = 0.025f;
 
     /// <summary>
     /// Per-area gas permeability treated as fully open air, used to normalize a face's
@@ -457,53 +490,31 @@ namespace SolarWeb.Pneuma.MathA
     ///                + Q                             convection, structure films, combustion
     ///
     /// Obtained from d(n*Cv*T)/dt = nDotIn*Cp*Tin - nDotOut*Cp*T + Q by expanding the left side with
-    /// dn/dt = nDotIn - nDotOut. The decomposition is exactly energy-conserving across a face: a
-    /// donor at Td losing nDot sees dU/dt = -nDot*Cp*Td and the recipient sees exactly +nDot*Cp*Td.
-    /// Nothing here needs a directional guard, because nothing is double-counted — the mixing term is
-    /// zero when arriving gas is already at the region's temperature, which is precisely the case
-    /// where compression heating is the whole effect.
+    /// dn/dt = nDotIn - nDotOut.
     ///
-    /// This term is SIGNED and applies in both directions. It was once guarded to net outflow only,
-    /// on the reading that it duplicated the inflow-only mixing term. It does not; the guard was a
-    /// workaround for a room over-heating whose real cause was upstream. SplitDetached used to draw a
-    /// doorway's gas out of a room without taking the matching volume, so the room depressurized with
-    /// no expansion cooling charged — the withdrawal happened in the graph mutator, not across a face
-    /// — and then the refill through its vent was charged full compression heating here. Every
-    /// doorway open/close cycle netted free heat, and a topology rebuild runs one per door. Fixed by
-    /// making the split volume-neutral; this term is not where it belonged. The cost of the guard was
-    /// that a room which vented and refilled at its own temperature never recovered the heat
-    /// expansion cooling took.
+    /// Over one explicit step this is EXACT, not an approximation, provided the heat is divided by
+    /// the capacity of the gas the region holds AFTER the step, n + in - out (pass the net as
+    /// ApplyHeat's arrivingUMoles). Then n'*Cv*T' = n*Cv*T + SUM in*Cp*Tin - out*Cp*T + Q to the
+    /// last joule, and since a donor loses out*Cp*T at the same snapshot temperature its neighbor's
+    /// mixing term credits, every face conserves energy whatever the step size.
     ///
-    /// Uses T2/T1 = (n2/n1)^(gamma-1) with gamma-1 = R/Cv, the exact finite-step integral of
-    /// R*T*dn/(n*Cv) — so an expand-then-recompress cycle returns to its starting temperature
-    /// exactly, where a linearization would drift. The result is expressed against the gas-only Cv
-    /// capacity so ApplyHeat's own Cv division leaves the ratio intact. The walls do not damp it
-    /// directly: they catch up with the chilled gas afterwards through their surface films, which is
-    /// the physical behaviour — the gas cools fast, the structure slowly.
+    /// This used to integrate the continuous adiabatic path instead, T2/T1 = (n2/n1)^(R/Cv), so that
+    /// an expand-then-recompress cycle returned to its starting temperature. That path assumes the
+    /// gas crossing the face does so at the region's continuously changing temperature, while the
+    /// neighbor's mixing term books it at the snapshot temperature. The mismatch is second order in
+    /// the net flow and has the same sign on both sides of a face, so it created energy wherever net
+    /// flow swung from tick to tick: a low-head circulation pump's loop gained ~30% more than the
+    /// pump's work. The linear form gives up some accuracy on the temperature path of a single
+    /// very large step (half a region's gas leaving in one tick) in exchange for exact conservation.
     /// </summary>
     public static float CalculateFlowWorkJoules(float netInflowUMoles, float totalUMoles, float temperatureK, float mixtureMolarCp)
     {
       if (netInflowUMoles == 0f || totalUMoles <= 0f) return 0f;
 
-      float cv = mixtureMolarCp - 8.314f;
-      if (cv <= 1e-6f) return 0f;
+      // A region emptied outright has no gas left to carry a temperature.
+      if (totalUMoles + netInflowUMoles <= 0f) return 0f;
 
-      // Net outflow arrives as a negative value, which reproduces the old "remaining" exactly.
-      float final = totalUMoles + netInflowUMoles;
-      if (final <= 0f) return 0f;
-
-      // Clamp the ratio so a region emptying almost completely in one tick cannot drive pow() toward
-      // zero and produce an unbounded temperature drop. The upper bound does the same for a region
-      // being filled in one tick.
-      float ratio = math.clamp(final / totalUMoles, 0.5f, 2f);
-      float gammaMinusOne = 8.314f / cv;
-
-      // Negative for ratio < 1 and positive for ratio > 1 with no special-casing, which is what
-      // makes an expand-then-recompress cycle return to its starting temperature.
-      float deltaT = temperatureK * (math.pow(ratio, gammaMinusOne) - 1f);
-
-      float gasCapacity = cv * (final / 1_000_000f);
-      return deltaT * gasCapacity;
+      return 8.314f * temperatureK * (netInflowUMoles * 1e-6f);
     }
   }
 }

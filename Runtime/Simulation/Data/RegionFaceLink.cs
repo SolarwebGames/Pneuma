@@ -31,6 +31,18 @@ namespace SolarWeb.Pneuma.Data
 		/// </summary>
 		public float MaxPumpPressureKpa = 0f;
 		public float RegulatorKpa = -1f;
+
+		/// <summary>
+		/// How far down its vessel this face's port sits on the RegionA side: 0 at the top (the
+		/// default), 1 at the bottom. Only matters where RegionA holds a settled pool
+		/// (RegionPhysicsBuffer.RetainsLiquidPool): a port under the liquid surface passes liquid and
+		/// no gas, one above it passes gas. Stored as depth rather than height so that a face that
+		/// never sets it draws from the gas space, which is how every vessel behaved before ports had
+		/// a position.
+		/// </summary>
+		public float PortDepthA = 0f;
+		/// <summary>As <see cref="PortDepthA"/>, for the RegionB side.</summary>
+		public float PortDepthB = 0f;
 		public float MaxPressureDeltaKpa = float.MaxValue;
 
 		public float WindExposureX = 0f;

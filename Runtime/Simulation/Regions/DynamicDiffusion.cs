@@ -1,4 +1,5 @@
 using SolarWeb.Pneuma.Grid;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Jobs.Diffusion;
 using SolarWeb.Pneuma.Jobs.Thermal;
@@ -43,7 +44,7 @@ namespace SolarWeb.Pneuma.Simulation
         PressureKpa = State.RegionGasComposition.PressureKpa,
         // Required by the convective-mixing term, and by the sentinel-source refill limit, which
         // reads the destination's InvVolConst. A dynamic region can absolutely border the
-        // outdoors — a hull breach is exactly how they get created — so unlike the regulator
+        // outdoors Ã¢â‚¬â€ a hull breach is exactly how they get created Ã¢â‚¬â€ so unlike the regulator
         // branch (never active here, RegulatorKpa is -1) this one must be bound.
         RegionInvVolConst = State.RegionPhysicsBuffer.InvVolConst,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
@@ -67,6 +68,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelRegionIndex = State.SentinelRegionIndex,
 
         RegionStride = State.RegionStride,
+
         FaceStride = dynFaceCount,
         GasCount = State.GasCount,
         TimeStep = timeStep,
@@ -85,16 +87,19 @@ namespace SolarWeb.Pneuma.Simulation
       {
         FaceGasFlux = State.DynamicFaces.GasFlux.AsArray(),
         FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
+        GasMolarHeatCapacityCp = manager.GasRegistry.GasData.MolarHeatCapacityCp,
+        FaceTotalHeatCapFlux = State.DynamicFaces.TotalHeatCapFlux.AsArray(),
         GasCount = State.GasCount,
+
         FaceStride = dynFaceCount
       };
 
-      var handle = job.Schedule(dynFaceCount, 64, dependency);
+      var handle = job.ScheduleBatch(dynFaceCount, SumFaceTotalFlux.MaxBatch, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
-    public JobHandle DoAccumulateFlux(JobHandle dependency = default)
+    public JobHandle DoAccumulateFlux(float timeStep, JobHandle dependency = default)
     {
       int dynFaceCount = State.DynamicFaces.RegionA.Length;
       if (dynFaceCount == 0) return dependency;
@@ -108,17 +113,66 @@ namespace SolarWeb.Pneuma.Simulation
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         PreviousLiquidUMoles = State.LiquidComposition.PreviousuMoles,
         PreviousSolidUMoles = State.SolidComposition.PreviousuMoles,
+        RetainsLiquidPool = State.RegionPhysicsBuffer.RetainsLiquidPool,
+        SettledCondensate = State.RegionPhysicsBuffer.SettledCondensate,
+        PressureKpa = State.RegionGasComposition.PressureKpa,
+        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+        LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
+        RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
+        CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
+        LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
+        PendingCondensedHeatJ = State.RegionPhysicsBuffer.PendingCondensedHeatJ,
+        PendingCondensedArrivingJK = State.RegionPhysicsBuffer.PendingCondensedArrivingJK,
+        PendingCondensedCapacityDeltaJK = State.RegionPhysicsBuffer.PendingCondensedCapacityDeltaJK,
+        LiquidPumpWorkJ = State.RegionPhysicsBuffer.LiquidPumpWorkJ,
+        TimeStep = timeStep,
         PendingGasDelta = State.RegionGasComposition.PendinguMolesDelta,
         PendingLiquidDelta = State.LiquidComposition.PendinguMolesDelta,
         PendingSolidDelta = State.SolidComposition.PendinguMolesDelta,
         BoundaryFluxUMoles = State.RegionGasComposition.BoundaryFluxUMoles,
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
+
         FaceStride = dynFaceCount,
+        FaceCount = dynFaceCount,
+        SkipCondensed = true,
+        SentinelIndex = State.SentinelRegionIndex
+      };
+      var gasHandle = accumulateJob.Schedule(State.GasCount, 4, dependency);
+
+      var condensedJob = new AccumulateCondensedFlux
+      {
+        FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
+        FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
+        FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
+        TotalUMoles = State.RegionGasComposition.TotalUMoles,
+        PreviousLiquidUMoles = State.LiquidComposition.PreviousuMoles,
+        PreviousSolidUMoles = State.SolidComposition.PreviousuMoles,
+        RetainsLiquidPool = State.RegionPhysicsBuffer.RetainsLiquidPool,
+        SettledCondensate = State.RegionPhysicsBuffer.SettledCondensate,
+        PressureKpa = State.RegionGasComposition.PressureKpa,
+        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+        LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
+        RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
+        CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
+        LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
+        PendingCondensedHeatJ = State.RegionPhysicsBuffer.PendingCondensedHeatJ,
+        PendingCondensedArrivingJK = State.RegionPhysicsBuffer.PendingCondensedArrivingJK,
+        PendingCondensedCapacityDeltaJK = State.RegionPhysicsBuffer.PendingCondensedCapacityDeltaJK,
+        LiquidPumpWorkJ = State.RegionPhysicsBuffer.LiquidPumpWorkJ,
+        TimeStep = timeStep,
+        PendingLiquidDelta = State.LiquidComposition.PendinguMolesDelta,
+        PendingSolidDelta = State.SolidComposition.PendinguMolesDelta,
+        GasCount = State.GasCount,
+        RegionStride = State.RegionStride,
         FaceCount = dynFaceCount,
         SentinelIndex = State.SentinelRegionIndex
       };
-      var handle = accumulateJob.Schedule(State.GasCount, 8, dependency);
+      var condensedHandle = condensedJob.Schedule(dependency);
+      var handle = JobHandle.CombineDependencies(gasHandle, condensedHandle);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -137,6 +191,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TimeStep = timeStep,
@@ -153,6 +208,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceThermalFlux = State.DynamicFaces.ThermalFlux.AsArray(),
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
@@ -179,37 +235,23 @@ namespace SolarWeb.Pneuma.Simulation
         EnclosingTemperatureK = State.RegionPhysicsBuffer.EnclosingTemperatureK,
         EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         RegionPressureKpa = State.RegionGasComposition.PressureKpa,
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceThermalConductivity = State.DynamicFaces.ThermalConductivity.AsArray(),
+        FaceRadiativeConductivity = State.DynamicFaces.RadiativeConductivity.AsArray(),
         FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
         FaceType = State.DynamicFaces.Type.AsArray(),
         TimeStep = timeStep,
         SentinelRegionIndex = State.SentinelRegionIndex,
         EnclosingFaceThermalFlux = State.DynamicFaces.SolidThermalFlux.AsArray(),
+        FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
       };
       var solidHandle = solidJob.Schedule(dynFaceCount, 32, dependency);
 
-      var radiativeJob = new ComputeFaceRadiativeFlux
-      {
-        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
-        EnclosingTemperatureK = State.RegionPhysicsBuffer.EnclosingTemperatureK,
-        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
-        MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
-        TotalUMoles = State.RegionGasComposition.TotalUMoles,
-        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
-        FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
-        FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
-        FaceRadiativeConductivity = State.DynamicFaces.RadiativeConductivity.AsArray(),
-        FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
-        TimeStep = timeStep,
-        SentinelRegionIndex = State.SentinelRegionIndex,
-        FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
-      };
-      var radiativeHandle = radiativeJob.Schedule(dynFaceCount, 32, dependency);
 
       var applyJob = new ApplyDynamicSolidThermalFlux
       {
@@ -220,6 +262,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
         EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
@@ -228,7 +271,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelRegionIndex = State.SentinelRegionIndex,
       };
 
-      var applyHandle = applyJob.Schedule(JobHandle.CombineDependencies(solidHandle, radiativeHandle));
+      var applyHandle = applyJob.Schedule(solidHandle);
       return AtmosphereManager.CompleteIfNeeded(applyHandle);
     }
 
@@ -241,10 +284,11 @@ namespace SolarWeb.Pneuma.Simulation
       {
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
-        FaceGasFlux = State.DynamicFaces.GasFlux.AsArray(),
-        GasMolarHeatCapacityCp = manager.GasRegistry.GasData.MolarHeatCapacityCp,
+        FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
+        FaceTotalHeatCapFlux = State.DynamicFaces.TotalHeatCapFlux.AsArray(),
         TemperatureKSnapshot = State.RegionPhysicsBuffer.PreviousTemperatureK,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         PressureKpa = State.RegionGasComposition.PressureKpa,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
@@ -307,7 +351,7 @@ namespace SolarWeb.Pneuma.Simulation
       // a NativeArray and hard-crashes the process with no managed stack. Validate every
       // index the job will compute here on the main thread first; any face that would read
       // out of bounds is logged (naming the exact array + index) and tombstoned so it can't
-      // bloom — turning a silent native crash into an actionable log line and a live sim.
+      // bloom Ã¢â‚¬â€ turning a silent native crash into an actionable log line and a live sim.
       SanitizeBloomFaces(dynFaceCount);
 
       var job = new DetectDynamicRegionBloom
@@ -361,7 +405,7 @@ namespace SolarWeb.Pneuma.Simulation
         int regA = regionA[i];
         int regB = regionB[i];
 
-        // Faces the job skips outright can't crash — leave them alone.
+        // Faces the job skips outright can't crash Ã¢â‚¬â€ leave them alone.
         if (regA == sentinelReg && regB == sentinelReg) continue;
 
         bool aIsDynamic = regA >= poolStart && regA < sentinelReg;

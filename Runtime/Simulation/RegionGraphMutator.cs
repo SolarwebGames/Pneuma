@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using SolarWeb.Pneuma.Data;
 using SolarWeb.Pneuma.Grid;
 using Unity.Collections;
@@ -314,6 +314,9 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = 0f;
       State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = 0f;
       State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.RetainsLiquidPool[dynRegIdx] = 0;
+      // Map cells: whatever condenses here lies on the floor, as in the room it came from.
+      State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[donorRegIdx];
       State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx] = donorETemp;
       State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[dynRegIdx] = donorETemp;
       State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx] = donorITemp;
@@ -428,6 +431,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionStates.ActiveTicks[dynRegIdx] = HysteresisTicks;
       State.RegionStates.EquilibriumTicks[dynRegIdx] = 0;
       State.RegionStates.RegionToRoomIndex[dynRegIdx] = State.RegionStates.RegionToRoomIndex[parentRegIdx];
+      State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[parentRegIdx];
       State.RegionStates.RegionToRoomID[dynRegIdx] = State.RegionStates.RegionToRoomID[parentRegIdx];
       State.RegionGasComposition.PressureKpa[dynRegIdx] = State.RegionGasComposition.PressureKpa[parentRegIdx];
 
@@ -524,6 +528,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionStates.ActiveTicks[dynRegIdx] = HysteresisTicks;
       State.RegionStates.EquilibriumTicks[dynRegIdx] = 0;
       State.RegionStates.RegionToRoomIndex[dynRegIdx] = State.RegionStates.RegionToRoomIndex[parentRegIdx];
+      State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[parentRegIdx];
       State.RegionStates.RegionToRoomID[dynRegIdx] = State.RegionStates.RegionToRoomID[parentRegIdx];
       State.RegionGasComposition.PressureKpa[dynRegIdx] = State.RegionGasComposition.PressureKpa[parentRegIdx];
 
@@ -1265,6 +1270,8 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[dynRegIdx] = 0f;
       State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = 0f;
       State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = 0f;
+      State.RegionPhysicsBuffer.RetainsLiquidPool[dynRegIdx] = 0;
+      State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = 0;
       State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = 0f;
 
       // ── Tombstone dynamic faces (zero-flux sentinel-sentinel) ─────────
@@ -1357,6 +1364,9 @@ namespace SolarWeb.Pneuma.Simulation
 
       if (State.DynamicFaces.TotalGasFlux.Length != totalFaces)
         State.DynamicFaces.TotalGasFlux.Resize(totalFaces, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+
+      if (State.DynamicFaces.TotalHeatCapFlux.Length != totalFaces)
+        State.DynamicFaces.TotalHeatCapFlux.Resize(totalFaces, Unity.Collections.NativeArrayOptions.UninitializedMemory);
 
       if (State.DynamicFaces.ThermalFlux.Length != thermalFluxLength)
         State.DynamicFaces.ThermalFlux.Resize(thermalFluxLength, Unity.Collections.NativeArrayOptions.UninitializedMemory);

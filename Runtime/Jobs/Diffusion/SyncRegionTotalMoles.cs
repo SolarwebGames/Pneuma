@@ -1,5 +1,6 @@
 using SolarWeb.Pneuma.Constants;
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
+using SolarWeb.Pneuma.Simd;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -31,6 +32,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> MolarHeatCapacityAtConstantPressure;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityAtConstantVolume;
     [ReadOnly] public NativeArray<bool> IsBurning;
+    [ReadOnly] public NativeArray<long> LiquidUMoles;                // GasCount * RegionStride
+    [ReadOnly] public NativeArray<long> SolidUMoles;                 // GasCount * RegionStride
+    [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity; // [gas] J/mol/K
+    [ReadOnly] public NativeArray<float> LiquidMolarVolume;          // [gas] m^3/mol
     public float AmbientTemp;
 
     // Every written array opts out of the parallel-for range check: the sentinel is scheduled as its
@@ -50,6 +55,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<float> RegionInvVolConst;
     [NativeDisableParallelForRestriction] public NativeArray<float> RegionTFactor;
     [NativeDisableParallelForRestriction] public NativeArray<float> MixtureMolarCp;
+    [NativeDisableParallelForRestriction] public NativeArray<float> CondensedHeatCapacity;
+    [NativeDisableParallelForRestriction] public NativeArray<float> LiquidVolumeM3;
     [NativeDisableParallelForRestriction] public NativeArray<float> MolarFractions;   // GasCount * RegionStride
 
     public int GasCount;
@@ -84,41 +91,51 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       for (int g = 0; g < GasCount; g++)
       {
         int rowBase = g * RegionStride + startIndex;
-        float mmScaled = GasMolarMassesScaled[g];
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
-        // Raw row pointers so Burst can see the row does not alias the stackalloc accumulators.
-        long* row = uMolesPtr + rowBase;
-        for (int j = 0; j < count; j++)
-        {
-          long m = row[j];
-          tUMoles[j] += m;
-          tMass[j] += m * mmScaled;
-        }
+        FluxKernels.AccumulateTotals(uMolesPtr + rowBase, tUMoles, tMass,
+                                     GasMolarMassesScaled[g], count);
       }
 
       for (int j = 0; j < count; j++)
         invTotal[j] = tUMoles[j] > 0 ? 1f / (float)tUMoles[j] : 0f;
 
+      // Liquid and solid heat capacity, and the room the liquid takes from the gas. Written for every
+      // region, quiescent or not: a pool's contents change through phase change and transport, which
+      // need not make the region dirty.
+      float* tLiqVol = stackalloc float[MaxBatch];
+      for (int j = 0; j < count; j++) tLiqVol[j] = 0f;
+      if (CondensedHeatCapacity.IsCreated && LiquidUMoles.IsCreated && SolidUMoles.IsCreated)
+      {
+        float* tCond = stackalloc float[MaxBatch];
+        for (int j = 0; j < count; j++) tCond[j] = 0f;
+        long* liqPtr = (long*)LiquidUMoles.GetUnsafeReadOnlyPtr();
+        long* solPtr = (long*)SolidUMoles.GetUnsafeReadOnlyPtr();
+        bool haveVolumes = LiquidMolarVolume.IsCreated;
+        for (int g = 0; g < GasCount; g++)
+        {
+          int rowBase = g * RegionStride + startIndex;
+          float cPerUMol = CondensedMolarHeatCapacity[g] * 1e-6f;
+          float vPerUMol = haveVolumes ? LiquidMolarVolume[g] * 1e-6f : 0f;
+          for (int j = 0; j < count; j++)
+          {
+            long liq = liqPtr[rowBase + j];
+            long held = liq + solPtr[rowBase + j];
+            if (held != 0) tCond[j] += (float)held * cPerUMol;
+            if (liq > 0) tLiqVol[j] += (float)liq * vPerUMol;
+          }
+        }
+        for (int j = 0; j < count; j++) CondensedHeatCapacity[startIndex + j] = tCond[j];
+        if (LiquidVolumeM3.IsCreated)
+          for (int j = 0; j < count; j++) LiquidVolumeM3[startIndex + j] = tLiqVol[j];
+      }
+
       // Pass 2: molar fractions + Cp/Cv — uMoles is hot in L1 from pass 1.
       for (int g = 0; g < GasCount; g++)
       {
         int rowBase = g * RegionStride + startIndex;
-        float cp = MolarHeatCapacityAtConstantPressure[g];
-        float cv = MolarHeatCapacityAtConstantVolume[g];
-        long* row = uMolesPtr + rowBase;
-        float* fracRow = fractionsPtr + rowBase;
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
-        for (int j = 0; j < count; j++)
-        {
-          float frac = row[j] * invTotal[j];
-          fracRow[j] = frac;
-          tCp[j] += frac * cp;
-          tCv[j] += frac * cv;
-        }
+        FluxKernels.MolarFractionsAndHeat(uMolesPtr + rowBase, fractionsPtr + rowBase, invTotal,
+                                          tCp, tCv,
+                                          MolarHeatCapacityAtConstantPressure[g],
+                                          MolarHeatCapacityAtConstantVolume[g], count);
       }
 
       const float Rf = 8.314462618f;
@@ -134,9 +151,12 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float enclosingTempK = EnclosingTemperatureK[simIdx];
         float internalMassTempK = InternalMassTemperatureK[simIdx];
 
+        // The gas has whatever the liquid leaves it.
+        float gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, tLiqVol[j]);
+
         float pressureKpa = 0f;
         if (volume >= 0.001f)
-          pressureKpa = (totalUMoles * 1e-6f * Rf * tempK) / (volume * 1000f);
+          pressureKpa = (totalUMoles * 1e-6f * Rf * tempK) / (gasVolume * 1000f);
 
         float deltaP = math.abs(pressureKpa - PreviousPressureKpa[simIdx]);
         float deltaT = math.abs(tempK - PreviousTemperatureK[simIdx]);
@@ -164,8 +184,21 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         AverageMolarMass[simIdx] = totalUMoles > 0
             ? totalMass / (totalUMoles * 1e-6f) : 28.97f;
 
-        // Derived-physics outputs only need updating when the region is active.
-        if (!isDirty && priorActiveTicks == 0) continue;
+        // Derived-physics outputs only need updating when the region is active — but an inactive
+        // region's derived physics is still READ from outside it. RegionInvVolConst and
+        // RegionTFactor feed PrecomputeFacePhysics and the destination-headroom limit in
+        // ComputeRegionGasDiffusion for every face that touches this region, whichever side is
+        // active.
+        //
+        // A region that is empty and thermally static is never dirty: its pressure is 0 and stays
+        // 0, and its temperature does not move. Without the uninitialised check below it therefore
+        // keeps the zeros it was allocated with forever, and a zero InvVolConst reads as "this
+        // region can absorb nothing" — so a hard-vacuum room could never be refilled from the
+        // outdoors, however large the pressure gap. Measured before this fix: a room seeded with
+        // 0 or 1000 µmol never gained a single micromole across an open sentinel face, while the
+        // same room seeded with 1 mol filled to ambient normally.
+        bool derivedUninitialised = volume > 0.001f && RegionInvVolConst[simIdx] <= 0f;
+        if (!isDirty && priorActiveTicks == 0 && !derivedUninitialised) continue;
 
         InvTotalUMoles[simIdx] = invTotal[j];
 
@@ -175,7 +208,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         float tRatio = math.max(tempK, 0.01f) / safeAmbient;
         RegionTFactor[simIdx] = math.pow(tRatio, 0.75f);
-        RegionInvVolConst[simIdx] = volume > 0.001f ? (AtmosphereConstants.Rf / volume) : 0f;
+        RegionInvVolConst[simIdx] = volume > 0.001f ? (AtmosphereConstants.Rf / gasVolume) : 0f;
         MixtureMolarCp[simIdx] = tCp[j];
       }
     }

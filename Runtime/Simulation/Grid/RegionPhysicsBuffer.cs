@@ -14,6 +14,28 @@ public class RegionPhysicsBuffer : IDisposable
   public NativeArray<float> InvVolConst;
   public NativeArray<float> TFactor;
   public NativeArray<float> MixtureMolarCp;
+
+  /// <summary>
+  /// Heat capacity (J/K) of the liquid and solid a region holds. They share the gas node's
+  /// temperature, so ThermalMath.GetRegionThermalCapacity adds this to the gas capacity.
+  /// Recomputed every tick by SyncAndPrecomputeRegions.
+  /// </summary>
+  public NativeArray<float> CondensedHeatCapacity;
+
+  /// <summary>
+  /// Volume (m^3) the region's liquid occupies. The gas has the rest (LiquidMath.GasVolume), so
+  /// pressure rises as liquid fills a region. Recomputed every tick by SyncAndPrecomputeRegions.
+  /// </summary>
+  public NativeArray<float> LiquidVolumeM3;
+
+  /// <summary>Heat (J) owed to the gas node by condensed-phase transport; applied and zeroed by ApplyConservativeRegionFlux.</summary>
+  public NativeArray<float> PendingCondensedHeatJ;
+  /// <summary>Capacity (J/K) of condensed phase arriving this tick; applied and zeroed with PendingCondensedHeatJ.</summary>
+  public NativeArray<float> PendingCondensedArrivingJK;
+  /// <summary>Net change (J/K) in condensed capacity from this tick's transport; folded into CondensedHeatCapacity on apply.</summary>
+  public NativeArray<float> PendingCondensedCapacityDeltaJK;
+  /// <summary>Diagnostic, J per tick: work done pushing liquid into the region against a higher pressure.</summary>
+  public NativeArray<float> LiquidPumpWorkJ;
   public NativeArray<float> EnclosingThermalCapacity;
   public NativeArray<float> EnclosingTemperatureK;
   public NativeArray<float> PreviousEnclosingTemperatureK;
@@ -35,6 +57,24 @@ public class RegionPhysicsBuffer : IDisposable
 
   public NativeArray<float> MaxPressureKpa;
 
+  /// <summary>
+  /// 1 where the region's liquid is a settled pool rather than dispersed through its gas: a tank or
+  /// other vessel whose outlets draw from the gas space above the liquid. Bulk gas leaving such a
+  /// region carries only spray (AccumulateRegionDiffusionFlux.PoolSprayMolPerGasMol), not a share of
+  /// the pool. 0 everywhere else — pipes and rooms, where condensate is carried along with the flow,
+  /// which is what lets a refrigerant loop move liquid through an expansion valve. Set by the host
+  /// when it builds a vessel's region; cleared whenever a slot is reused.
+  /// </summary>
+  public NativeArray<byte> RetainsLiquidPool;
+
+  /// <summary>
+  /// Per region, 1 where condensed matter is settled: puddles and ice lying in a room. It leaves only
+  /// by phase change (or through the host's things), never by riding the air or flowing to another
+  /// region. Rooms are several regions exchanging air every tick, and treating their water and ice as
+  /// an aerosol smeared one melting ice chunk across every region of the room and through its doors.
+  /// </summary>
+  public NativeArray<byte> SettledCondensate;
+
   public NativeArray<bool> IsHighGradient;
 
   public void Initialize(int gasCount, int stride)
@@ -50,6 +90,12 @@ public class RegionPhysicsBuffer : IDisposable
     InvVolConst.Resize(stride);
     TFactor.Resize(stride);
     MixtureMolarCp.Resize(stride);
+    CondensedHeatCapacity.Resize(stride);
+    LiquidVolumeM3.Resize(stride);
+    PendingCondensedHeatJ.Resize(stride);
+    PendingCondensedArrivingJK.Resize(stride);
+    PendingCondensedCapacityDeltaJK.Resize(stride);
+    LiquidPumpWorkJ.Resize(stride);
 
     EnclosingThermalCapacity.Resize(stride);
     EnclosingTemperatureK.Resize(stride);
@@ -68,6 +114,8 @@ public class RegionPhysicsBuffer : IDisposable
     PumpWorkJoules.Resize(stride);
 
     MaxPressureKpa.Resize(stride);
+    RetainsLiquidPool.Resize(stride);
+    SettledCondensate.Resize(stride);
   }
 
   public void Dispose()
@@ -83,6 +131,12 @@ public class RegionPhysicsBuffer : IDisposable
     InvVolConst.SafeDispose();
     TFactor.SafeDispose();
     MixtureMolarCp.SafeDispose();
+    CondensedHeatCapacity.SafeDispose();
+    LiquidVolumeM3.SafeDispose();
+    PendingCondensedHeatJ.SafeDispose();
+    PendingCondensedArrivingJK.SafeDispose();
+    PendingCondensedCapacityDeltaJK.SafeDispose();
+    LiquidPumpWorkJ.SafeDispose();
 
     EnclosingThermalCapacity.SafeDispose();
     EnclosingTemperatureK.SafeDispose();
@@ -101,5 +155,7 @@ public class RegionPhysicsBuffer : IDisposable
     PumpWorkJoules.SafeDispose();
 
     MaxPressureKpa.SafeDispose();
+    RetainsLiquidPool.SafeDispose();
+    SettledCondensate.SafeDispose();
   }
 }

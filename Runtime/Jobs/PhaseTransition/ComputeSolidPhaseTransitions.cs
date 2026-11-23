@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -6,17 +6,48 @@ using Unity.Mathematics;
 namespace SolarWeb.Pneuma.Jobs.PhaseTransition
 {
   /// <summary>
-  /// Computes freezing and melting for all condensable/freezable gases in each active region.
+  /// Computes freezing and melting for all condensable/freezable gases in each active region, and
+  /// dissolving and precipitating for solutes.
   ///
   /// If T < MeltingPointK: Liquid -> Solid (Freezing)
   /// If T > MeltingPointK: Solid -> Liquid (Melting)
+  ///
+  /// A solute (Solubility > 0) does neither: its liquid phase is "dissolved", so solid dissolves
+  /// into the region's solvent up to Solubility * kg of solvent, and anything over that limit
+  /// precipitates. The solvent is all non-solute liquid, so evaporating or freezing it out, or a
+  /// consumer drinking it, concentrates the solution until salt comes out of it.
+  ///
+  /// Melting and freezing carry the enthalpy of fusion where a species declares one: melting draws
+  /// it from the region, freezing returns it, and the moles that change phase in a step are limited
+  /// to what the region's heat above (or below) the melting point can pay for. A region holding both
+  /// phases therefore settles at the melting point, and an ice chunk in a warm room melts only as
+  /// fast as the room can supply heat, chilling it as it goes. It used to melt at a flat 1/s with no
+  /// energy cost: a chunk turned to water in seconds and the room never cooled. Liquid and solid
+  /// carry the same capacity (3R per atom), so the latent heat is constant and the books close.
+  ///
+  /// A species with no enthalpy of fusion keeps the fixed-rate, energy-free behaviour, and the heat
+  /// of solution is not modelled (KCl's ~17 kJ/mol would chill a freshly filled tank by a fraction
+  /// of a kelvin).
   /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ComputeSolidPhaseTransitions : IJobParallelForDefer
   {
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
-    [ReadOnly] public NativeArray<float> TemperatureK;
+    [NativeDisableParallelForRestriction] public NativeArray<float> TemperatureK; // latent heat of fusion applied here
     [ReadOnly] public NativeArray<float> MeltingPointK;
+    [ReadOnly] public NativeArray<float> EnthalpyOfFusion; // [gas] J/mol; 0 = fixed rate, no heat
+
+    // Region heat capacity, as ComputePhaseTransitions computes it. Optional: without them every
+    // species takes the fixed-rate path.
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+    [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+
+    /// <summary>Furthest one step's latent heat of fusion may move a region's temperature, as for evaporation.</summary>
+    private const float MaxFusionDeltaTPerTick = 2f;
+    [ReadOnly] public NativeArray<float> Solubility;   // [gas] mol per kg solvent; 0 = not a solute
+    [ReadOnly] public NativeArray<float> MolarMass;    // [gas] g/mol, for the solvent's mass
 
     // Stride-based indexing: [gasId * RegionStride + regionIdx]
     public NativeArray<long> LiquidUMoles;
@@ -28,22 +59,96 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     public float TimeStep;
     public float FreezingRate; // [s^-1]
     public float MeltingRate;  // [s^-1]
+    public float DissolutionRate; // [s^-1] approach to the solubility limit, either way
+    public bool SkipSoluteScan;
 
     public void Execute(int index)
     {
       int simIdx = ActiveRegionIndices[index];
       if (simIdx == SentinelIndex) return;
+      if (CondensedHeatCapacity.IsCreated && CondensedHeatCapacity[simIdx] <= 0f) return;
 
       float tempK = TemperatureK[simIdx];
+      bool haveFusion = EnthalpyOfFusion.IsCreated && TotalUMoles.IsCreated && RegionVolumes.IsCreated && MixtureMolarCp.IsCreated;
+      float capacity = haveFusion
+        ? SolarWeb.Pneuma.MathA.ThermalMath.GetRegionThermalCapacity(
+            (float)math.max(0L, TotalUMoles[simIdx]), RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK,
+            condensedCapacity: CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[simIdx] : 0f)
+        : 0f;
+      bool haveSolutes = !SkipSoluteScan && Solubility.IsCreated && MolarMass.IsCreated;
+
+      // Mass of solvent: every non-solute liquid.
+      double solventKg = 0;
+      if (haveSolutes)
+      {
+        for (int g = 0; g < GasCount; g++)
+        {
+          if (Solubility[g] > 0f) continue;
+          long l = LiquidUMoles[(g * RegionStride) + simIdx];
+          if (l > 0) solventKg += l * 1e-9 * MolarMass[g]; // umol * g/mol -> kg
+        }
+      }
 
       for (int g = 0; g < GasCount; g++)
       {
+        if (haveSolutes && Solubility[g] > 0f)
+        {
+          int sIdx = (g * RegionStride) + simIdx;
+          long dissolved = LiquidUMoles[sIdx];
+          long solid = SolidUMoles[sIdx];
+          long limit = (long)(Solubility[g] * solventKg * 1e6);
+
+          long move = 0; // positive dissolves, negative precipitates
+          if (dissolved > limit)
+            move = -(long)math.ceil((dissolved - limit) * math.saturate(DissolutionRate * TimeStep));
+          else if (solid > 0)
+            move = math.min(solid, (long)math.ceil((limit - dissolved) * math.saturate(DissolutionRate * TimeStep)));
+
+          if (move != 0)
+          {
+            LiquidUMoles[sIdx] = dissolved + move;
+            SolidUMoles[sIdx] = solid - move;
+          }
+          continue;
+        }
+
         float mp = MeltingPointK[g];
         if (mp <= 0f) continue; // skip gases without defined melting point
 
         int dataIdx = (g * RegionStride) + simIdx;
         long liquidUMol = LiquidUMoles[dataIdx];
         long solidUMol = SolidUMoles[dataIdx];
+
+        float lf = haveFusion ? EnthalpyOfFusion[g] : 0f;
+        if (lf > 0f)
+        {
+          if (capacity <= 0f) continue; // nothing to pay the latent heat with
+          // Moles whose latent heat the region's sensible heat past the melting point covers, and
+          // the per-step temperature cap, both as micromoles.
+          float perUMol = lf * 1e-6f / capacity; // K per micromole changing phase
+          double cap = MaxFusionDeltaTPerTick / perUMol;
+          if (tempK > mp && solidUMol > 0)
+          {
+            double byHeat = (tempK - mp) / perUMol;
+            long n = (long)math.min(math.min((double)solidUMol, solidUMol * (double)math.saturate(MeltingRate * TimeStep) + 1.0),
+                                    math.min(byHeat, cap));
+            if (n <= 0) continue;
+            LiquidUMoles[dataIdx] = liquidUMol + n;
+            SolidUMoles[dataIdx] = solidUMol - n;
+            tempK -= n * perUMol;
+          }
+          else if (tempK < mp && liquidUMol > 0)
+          {
+            double byHeat = (mp - tempK) / perUMol;
+            long n = (long)math.min(math.min((double)liquidUMol, liquidUMol * (double)math.saturate(FreezingRate * TimeStep) + 1.0),
+                                    math.min(byHeat, cap));
+            if (n <= 0) continue;
+            LiquidUMoles[dataIdx] = liquidUMol - n;
+            SolidUMoles[dataIdx] = solidUMol + n;
+            tempK += n * perUMol;
+          }
+          continue;
+        }
 
         if (tempK < mp && liquidUMol > 0)
         {
@@ -66,6 +171,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
           SolidUMoles[dataIdx] = solidUMol - transfer;
         }
       }
+
+      if (haveFusion) TemperatureK[simIdx] = math.max(1f, tempK);
     }
   }
 }

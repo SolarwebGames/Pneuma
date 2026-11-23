@@ -15,8 +15,9 @@ namespace SolarWeb.Pneuma.Simulation
     public const float MinShellCapacityJK = ThermalMath.MinShellCapacityJK;
 
     /// <summary>Heat capacity (J/K) of a region's gas node. See ThermalMath.GetRegionThermalCapacity.</summary>
-    public static float GasCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK) =>
-      ThermalMath.GetRegionThermalCapacity(totalUMoles, volume, mixtureMolarCp, temperatureK);
+    public static float GasCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK,
+                                    float condensedCapacity = 0f) =>
+      ThermalMath.GetRegionThermalCapacity(totalUMoles, volume, mixtureMolarCp, temperatureK, condensedCapacity);
 
     /// <summary>Applies joules to a structural node. See ThermalMath.ApplyStructureHeat.</summary>
     public static void ApplyStructureHeat(ref float temperatureK, float capacity, float joules) =>

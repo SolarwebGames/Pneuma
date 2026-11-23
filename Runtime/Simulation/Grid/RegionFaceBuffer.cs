@@ -34,6 +34,9 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> FaceActivePumpRate;
     public NativeArray<float> FaceMaxPumpPressureKpa;
     public NativeArray<float> FaceRegulatorKpa;
+    /// <summary>Port depth on each side, 0 at the top of a vessel to 1 at the bottom. See RegionFaceLink.PortDepthA.</summary>
+    public NativeArray<float> FacePortDepthA;
+    public NativeArray<float> FacePortDepthB;
     public NativeArray<float> FaceWindExposureX;
     public NativeArray<float> FaceWindExposureZ;
     public NativeArray<int3> FaceDirection;
@@ -41,6 +44,7 @@ namespace SolarWeb.Pneuma.Grid
 
     public NativeArray<float> FaceGasFlux;
     public NativeArray<float> FaceTotalGasFlux;
+    public NativeArray<float> FaceTotalHeatCapFlux;
     public NativeArray<float> FaceThermalFlux;
     public NativeArray<float> FaceRadiativeFlux;
     public NativeArray<float> EnclosingFaceThermalFlux; // J per tick, struct-to-struct across face
@@ -84,6 +88,8 @@ namespace SolarWeb.Pneuma.Grid
       FaceActivePumpRate.Resize(faceStride);
       FaceMaxPumpPressureKpa.Resize(faceStride);
       FaceRegulatorKpa.Resize(faceStride);
+      FacePortDepthA.Resize(faceStride);
+      FacePortDepthB.Resize(faceStride);
       FaceMaxPressureDeltaKpa.Resize(faceStride);
       FaceWindExposureX.Resize(faceStride);
       FaceWindExposureZ.Resize(faceStride);
@@ -92,6 +98,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceTFactor.Resize(faceStride);
       FaceGasFlux.Resize(faceStride * gasCount);
       FaceTotalGasFlux.Resize(faceStride);
+      FaceTotalHeatCapFlux.Resize(faceStride);
       FaceThermalFlux.Resize(faceStride);
       FaceRadiativeFlux.Resize(faceStride);
       EnclosingFaceThermalFlux.Resize(faceStride);
@@ -124,6 +131,8 @@ namespace SolarWeb.Pneuma.Grid
       FaceActivePumpRate.SafeDispose();
       FaceMaxPumpPressureKpa.SafeDispose();
       FaceRegulatorKpa.SafeDispose();
+      FacePortDepthA.SafeDispose();
+      FacePortDepthB.SafeDispose();
       FaceMaxPressureDeltaKpa.SafeDispose();
       FaceWindExposureX.SafeDispose();
       FaceWindExposureZ.SafeDispose();
@@ -132,6 +141,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceTFactor.SafeDispose();
       FaceGasFlux.SafeDispose();
       FaceTotalGasFlux.SafeDispose();
+      FaceTotalHeatCapFlux.SafeDispose();
       FaceThermalFlux.SafeDispose();
       FaceRadiativeFlux.SafeDispose();
       EnclosingFaceThermalFlux.SafeDispose();

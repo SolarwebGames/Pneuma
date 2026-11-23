@@ -31,6 +31,10 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelRegionIndex = totalRegions, // = DynamicRegionPoolStart + MaxDynRegions
       };
 
+      newGrid.GasLiquidMolarVolume = new float[newGrid.GasCount];
+      for (int g = 0; g < newGrid.GasCount && g < gasRegistry.GasData.LiquidMolarVolume.Length; g++)
+        newGrid.GasLiquidMolarVolume[g] = gasRegistry.GasData.LiquidMolarVolume[g];
+
       newGrid.Stride = (newGrid.SimCellCount + 1 + 15) & ~15;
       newGrid.RegionStride = (totalRegions + 1 + 15) & ~15; // includes sentinel
 
@@ -147,6 +151,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionPhysicsBuffer.MaxPressureKpa[i] = regionData.MaxPressureKpa;
         newGrid.RegionPhysicsBuffer.PreviousTemperatureK[i] = regionData.TemperatureK;
         newGrid.RegionStates.RegionToRoomID[i] = regionData.RoomID;
+        newGrid.RegionPhysicsBuffer.SettledCondensate[i] = regionData.SettledCondensate ? (byte)1 : (byte)0;
         float totalVolume = 0;
 
         int minX = int.MaxValue, minZ = int.MaxValue;
@@ -192,6 +197,8 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionFaceBuffer.FaceActivePumpRate[f] = link.ActivePumpRate;
         newGrid.RegionFaceBuffer.FaceMaxPumpPressureKpa[f] = link.MaxPumpPressureKpa;
         newGrid.RegionFaceBuffer.FaceRegulatorKpa[f] = link.RegulatorKpa;
+        newGrid.RegionFaceBuffer.FacePortDepthA[f] = link.PortDepthA;
+        newGrid.RegionFaceBuffer.FacePortDepthB[f] = link.PortDepthB;
         newGrid.RegionFaceBuffer.FaceWindExposureX[f] = link.WindExposureX;
         newGrid.RegionFaceBuffer.FaceWindExposureZ[f] = link.WindExposureZ;
       }
@@ -641,6 +648,8 @@ namespace SolarWeb.Pneuma.Simulation
         grid.RegionPhysicsBuffer.EnclosingThermalConductance[i] = 0f;
         grid.RegionPhysicsBuffer.InternalMassThermalCapacity[i] = 0f;
         grid.RegionPhysicsBuffer.InternalMassThermalConductance[i] = 0f;
+        grid.RegionPhysicsBuffer.RetainsLiquidPool[i] = 0;
+        grid.RegionPhysicsBuffer.SettledCondensate[i] = 0;
       }
     }
 

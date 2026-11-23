@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -10,13 +10,13 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
   /// <summary>
   /// Computes evaporation and condensation for all condensable gases in each active region.
   ///
-  /// Physics: Antoine equation — log₁₀(P_sat_bar) = A − B / (C + T_K)
-  ///   P_sat converted to kPa: P_sat_kPa = 10^(log10Psat) × 100
+  /// Physics: Antoine equation â€” logâ‚â‚€(P_sat_bar) = A âˆ’ B / (C + T_K)
+  ///   P_sat converted to kPa: P_sat_kPa = 10^(log10Psat) Ã— 100
   ///
   /// Condensation (P_actual > P_sat): excess gas molecules transfer to liquid storage.
   /// Evaporation  (P_actual < P_sat, liquid > 0): liquid molecules transfer to gas phase.
   ///
-  /// Rate is limited by CondensationRate / EvaporationRate [s⁻¹] so the system
+  /// Rate is limited by CondensationRate / EvaporationRate [sâ»Â¹] so the system
   /// approaches equilibrium with a ~1/rate second time constant.
   ///
   /// Safe to run in parallel: each Execute() index maps to a unique region via
@@ -34,7 +34,14 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     [ReadOnly] public NativeArray<float> AntoineA;
     [ReadOnly] public NativeArray<float> AntoineB;
     [ReadOnly] public NativeArray<float> AntoineC;
+    [ReadOnly] public NativeArray<float> MolarHeatCapacityCv;        // [gas] vapor, J/mol/K
+    [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity; // [gas] liquid, J/mol/K
     [ReadOnly] public NativeArray<float> MixtureMolarCp; // [regionIdx]
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    public NativeArray<float> CondensedHeatCapacity;
+    [ReadOnly] public NativeArray<int> AntoineGasIndices;
+    public int AntoineGasCount;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<float> RegionVolumes; // [regionIdx]
 
     // Both read and written; each Execute() touches unique indices (g * RegionStride + simIdx)
@@ -45,18 +52,27 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     public int RegionStride;
     public int SentinelIndex;
     public float TimeStep;
-    public float EvaporationRate;    // [s⁻¹] — rate constant for liquid→gas
-    public float CondensationRate;   // [s⁻¹] — rate constant for gas→liquid
+    public float EvaporationRate;    // [sâ»Â¹] â€” rate constant for liquidâ†’gas
+    public float CondensationRate;   // [sâ»Â¹] â€” rate constant for gasâ†’liquid
 
     private const float R_Constant = 8.314462618f;
     private const float Ln10 = 2.302585093f;
 
-    // Latent heat can only move the region temperature this far in one tick (30 K/s at
-    // 15 Hz). Mass transfer stays exact; only excess heat is discarded. Without this,
-    // regions with near-zero thermal capacity (cell-less pipe/holder virtual regions)
-    // diverge: continuous moist-air throughput condenses in the region, the liquid is
-    // exported with bulk flow before it can re-evaporate, and the retained latent heat
-    // ratchets the temperature to thousands of kelvin.
+    /// <summary>
+    /// Temperature (K) at which a species' latent heat is the Antoine value B*R*ln10. Away from it
+    /// the latent heat follows Kirchhoff's law, L(T) = L(T0) + (c_vapor - c_liquid)(T - T0), which is
+    /// what makes a phase change conserve energy as the rest of the model counts it: sensible heat
+    /// is n*c*T for each phase, so with a fixed latent heat, evaporating a mole of water at 329 K
+    /// changed the total by (25.3 - 74.8) * 329 = -16 kJ that nothing paid for.
+    /// </summary>
+    private const float LatentReferenceK = 298.15f;
+
+    /// <summary>
+    /// Furthest one step's latent heat may move a region's temperature (30 K/s at 15 Hz). This
+    /// limits how much is TRANSFERRED, so all of the heat of what does change phase is applied. It
+    /// used to clip the temperature change instead, keeping the full mass transfer and discarding
+    /// the heat beyond the clip, which made phase change a steady energy sink in small regions.
+    /// </summary>
     private const float MaxPhaseDeltaTPerTick = 2f;
 
     public void Execute(int index)
@@ -71,76 +87,141 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       float pressureKpa = PressureKpa[simIdx];
       float tempK = TemperatureK[simIdx];
 
-      // Calculate current total thermal capacity of the region's gas. Was an inline copy of
-      // GetRegionThermalCapacity; call the helper so the constant-volume gas capacity stays defined
-      // in one place.
-      float totalThermalCapacity = ThermalMath.GetRegionThermalCapacity(
-          (float)totalUMol, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK);
+      // Heat capacity of the region's gas node, which is where latent heat lands. Shared helper so
+      // the constant-volume gas capacity stays defined in one place.
+      float capacity = ThermalMath.GetRegionThermalCapacity(
+          (float)totalUMol, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK, condensedCapacity: CondensedJK(simIdx));
 
-      if (totalThermalCapacity <= 0) return;
+      if (capacity <= 0) return;
 
-      float netEnergyChangeJ = 0f;
+      // Partial pressure a gas gains per micromole moved into the gas phase, at fixed T: RT/V,
+      // which is P/n for the region as a whole.
+      float dpPerUMol = pressureKpa * invTotal;
 
-      for (int g = 0; g < GasCount; g++)
+      // Raoult's law: a species evaporates from a mixed liquid (a brine, say) at its saturation
+      // pressure scaled by its share of the liquid. Counts every liquid, dissolved solutes too.
+      double totalLiquid = -1.0;
+      int loopCount = AntoineGasIndices.IsCreated ? AntoineGasCount : GasCount;
+      for (int iter = 0; iter < loopCount; iter++)
       {
+        int g = AntoineGasIndices.IsCreated ? AntoineGasIndices[iter] : iter;
         float A = AntoineA[g];
         if (A == 0f) continue; // not condensable
 
         float B = AntoineB[g];
         float C = AntoineC[g];
 
-        // Saturation vapor pressure via Antoine equation
-        float tClamped = math.max(tempK, 1f);
-        float log10Psat = A - B / (C + tClamped);
-        float pSatKpa = math.pow(10f, log10Psat) * 100f; // bar → kPa
-
         int dataIdx = (g * RegionStride) + simIdx;
         long gasUMol = GasUMoles[dataIdx];
         long liquidMol = LiquidUMoles[dataIdx];
 
-        // Current partial pressure of this gas
-        float x = (float)gasUMol * invTotal;
-        float pActual = x * pressureKpa;
+        // Saturation vapor pressure via Antoine equation, and its slope dPsat/dT.
+        float tClamped = math.max(tempK, 1f);
+        float denomT = C + tClamped;
+        if (denomT <= 1e-3f) continue;
+        // Over no liquid the vapor condenses as pure liquid, so the share is 1.
+        float liquidShare = 1f;
+        if (liquidMol > 0)
+        {
+          if (totalLiquid < 0.0)
+          {
+            totalLiquid = 0.0;
+            for (int lg = 0; lg < GasCount; lg++)
+            {
+              long l = LiquidUMoles[(lg * RegionStride) + simIdx];
+              if (l > 0) totalLiquid += l;
+            }
+          }
+          liquidShare = totalLiquid > 0 ? (float)(liquidMol / totalLiquid) : 1f;
+        }
+        float pSatKpa = math.pow(10f, A - B / denomT) * 100f * liquidShare; // bar -> kPa
+        float dPsatdT = pSatKpa * Ln10 * B / (denomT * denomT);
 
+        float pActual = (float)gasUMol * invTotal * pressureKpa;
         float dP = pActual - pSatKpa;
+
+        // Latent heat: B * R * ln(10), the Clausius-Clapeyron reading of the Antoine slope, at the
+        // reference temperature, carried to this one by Kirchhoff's law (see LatentReferenceK).
+        float cVapor = MolarHeatCapacityCv.IsCreated ? MolarHeatCapacityCv[g] : 0f;
+        float cLiquid = CondensedMolarHeatCapacity.IsCreated ? CondensedMolarHeatCapacity[g] : cVapor;
+        float dC = cVapor - cLiquid;                      // J/mol/K the gas node gains per mole evaporated
+        float latentRef = B * R_Constant * Ln10 + (cLiquid - cVapor) * LatentReferenceK;
+        float latent = math.max(0.1f * B * R_Constant * Ln10, latentRef + dC * tClamped);
+        float dTPerUMol = latent * 1e-6f / capacity;
+
+        // How far this step may go: the transfer that leaves the region exactly saturated once
+        // its own latent heat has moved the temperature. Condensing x umol lowers the partial
+        // pressure by x*dpPerUMol, and its heat raises T, which raises pSat by dPsatdT*x*dTPerUMol
+        // and the partial pressure itself by (pActual/T)*x*dTPerUMol. Evaporation is the mirror
+        // image. Solving the linearized balance for x:
+        //
+        //     x_eq = dP / (dpPerUMol + (dPsatdT - pActual/T) * dTPerUMol)
+        //
+        // This replaces a 2 K-per-tick clamp on the temperature change that discarded every joule
+        // beyond it. A region with little gas (a pipe) hit that clamp constantly, and an idle
+        // circulating water loop lost about 45 W to it with nothing crossing its boundary.
+        // Removing the clamp without this limit diverged: the step evaporated as much as the
+        // zero-heat saturation deficit allowed, which can take more heat than the gas holds.
+        //
+        // When vapor is a large share of the gas the last term can win, and the linear balance
+        // never closes: a strongly supersaturated vessel's own latent heat raises its vapor
+        // pressure faster than condensing removes vapor, until pSat's curvature catches up. There
+        // the zero-heat saturation deficit stands in, and the per-step temperature limit below
+        // paces the approach.
+        float denom = dpPerUMol + (dPsatdT - pActual / tClamped) * dTPerUMol;
+        float eqUMol = denom > 1e-12f
+            ? math.abs(dP) / denom
+            : math.abs(dP) / math.max(dpPerUMol, 1e-12f);
+        eqUMol = math.min(eqUMol, MaxPhaseDeltaTPerTick / math.max(dTPerUMol, 1e-20f));
+
         long transfer = 0;
 
         if (dP > 0f)
         {
-          // Supersaturated → condense the excess
-          long excess = (long)((dP / math.max(pressureKpa, 0.001f)) * (float)totalUMol);
-          transfer = math.min(excess, (long)((float)gasUMol * CondensationRate * TimeStep));
+          // Supersaturated -> condense toward saturation.
+          float rateLimited = (float)gasUMol * CondensationRate * TimeStep;
+          transfer = (long)math.min(eqUMol, rateLimited);
           transfer = math.clamp(transfer, 0L, gasUMol);
+          if (transfer == 0) continue;
 
           GasUMoles[dataIdx] = gasUMol - transfer;
+          if (CondensedHeatCapacity.IsCreated)
+            CondensedHeatCapacity[simIdx] += math.max(1e-6f, transfer * 1e-6f * cLiquid);
           LiquidUMoles[dataIdx] = liquidMol + transfer;
 
-          // Condensation releases latent heat (Exothermic)
-          // DeltaH_vap approx B * R * ln(10)
-          float hVap = B * R_Constant * Ln10;
-          netEnergyChangeJ += (transfer * 1e-6f) * hVap;
+          // Exothermic. Exact form of the balance C*T + n_vapor*L_ref = const, with the vapor's
+          // capacity becoming the liquid's: see LatentReferenceK.
+          double dn = transfer * 1e-6;
+          double after = capacity - dC * dn;
+          if (after > 1e-6)
+          {
+            tempK = (float)((capacity * (double)tempK + dn * latentRef) / after);
+            capacity = (float)after;
+          }
         }
         else if (dP < 0f && liquidMol > 0)
         {
-          // Undersaturated + liquid present → evaporate
-          long deficit = (long)((-dP / math.max(pressureKpa, 0.001f)) * (float)totalUMol);
-          transfer = math.min(deficit, (long)((float)liquidMol * EvaporationRate * TimeStep));
+          // Undersaturated with liquid present -> evaporate toward saturation.
+          float rateLimited = (float)liquidMol * EvaporationRate * TimeStep;
+          transfer = (long)math.min(eqUMol, rateLimited);
           transfer = math.clamp(transfer, 0L, liquidMol);
+          if (transfer == 0) continue;
 
           GasUMoles[dataIdx] = gasUMol + transfer;
           LiquidUMoles[dataIdx] = liquidMol - transfer;
 
-          // Evaporation absorbs latent heat (Endothermic)
-          float hVap = B * R_Constant * Ln10;
-          netEnergyChangeJ -= (transfer * 1e-6f) * hVap;
+          // Endothermic; the mirror image of condensation above.
+          double dn = transfer * 1e-6;
+          double after = capacity + dC * dn;
+          if (after > 1e-6)
+          {
+            tempK = (float)((capacity * (double)tempK - dn * latentRef) / after);
+            capacity = (float)after;
+          }
         }
       }
 
-      if (math.abs(netEnergyChangeJ) > 1e-6f)
-      {
-        float deltaT = math.clamp(netEnergyChangeJ / totalThermalCapacity, -MaxPhaseDeltaTPerTick, MaxPhaseDeltaTPerTick);
-        TemperatureK[simIdx] = math.max(1f, tempK + deltaT);
-      }
+      TemperatureK[simIdx] = math.max(1f, tempK);
     }
   }
 }

@@ -111,6 +111,27 @@ namespace SolarWeb.Pneuma.Gas
     public float BoilingPoint_K;
     public float MeltingPoint_K;
 
+    /// <summary>
+    /// Molar enthalpy of fusion [J/mol], e.g. 6010 for water. Melting draws it from the region and
+    /// freezing returns it, so a melting ice chunk chills its room and melts only as fast as the room
+    /// can supply heat. 0 = melt and freeze at a fixed rate with no energy cost.
+    /// </summary>
+    public float EnthalpyOfFusion_Jmol;
+
+    /// <summary>
+    /// Molar volume of the liquid [m³/mol], e.g. 1.807e-5 for water. Sets how much room a region's
+    /// liquid takes from its gas and so where a vessel's liquid surface sits. 0 = assume 1 g/cm³.
+    /// </summary>
+    public float LiquidMolarVolume_m3;
+
+    /// <summary>
+    /// Solubility [mol per kg of solvent], e.g. 4.6 for KCl in water at 20 °C. Nonzero marks the
+    /// species as a SOLUTE: its liquid phase means "dissolved in the region's liquid", not molten.
+    /// It dissolves from solid up to this limit, and anything over it precipitates, instead of
+    /// melting and freezing at its melting point. The solvent is all the non-solute liquid.
+    /// </summary>
+    public float SolubilityMolPerKgSolvent;
+
     // --- Derived properties ---
     public int AtomCount;
     public float MolarMass;

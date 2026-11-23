@@ -79,6 +79,10 @@ namespace SolarWeb.Pneuma.Gas
         OverlayColor = new NativeArray<float3>(GasCount, Allocator.Persistent),
         MolarHeatCapacityCp = new NativeArray<float>(GasCount, Allocator.Persistent),
         MolarHeatCapacityCv = new NativeArray<float>(GasCount, Allocator.Persistent),
+        CondensedMolarHeatCapacity = new NativeArray<float>(GasCount, Allocator.Persistent),
+        LiquidMolarVolume = new NativeArray<float>(GasCount, Allocator.Persistent),
+        EnthalpyOfFusion = new NativeArray<float>(GasCount, Allocator.Persistent),
+        Solubility = new NativeArray<float>(GasCount, Allocator.Persistent),
         ReferenceViscosity_uPas = new NativeArray<float>(GasCount, Allocator.Persistent),
         SutherlandConstant_K = new NativeArray<float>(GasCount, Allocator.Persistent),
         ThermalConductivity_WmK = new NativeArray<float>(GasCount, Allocator.Persistent),
@@ -123,6 +127,11 @@ namespace SolarWeb.Pneuma.Gas
         GasData.OverlayColor[i] = gas.OverlayColor;
         GasData.MolarHeatCapacityCp[i] = gas.Properties.MolarHeatCapacityCp;
         GasData.MolarHeatCapacityCv[i] = gas.Properties.MolarHeatCapacityCv;
+        GasData.CondensedMolarHeatCapacity[i] = SolarWeb.Pneuma.MathA.ThermalMath.CondensedMolarHeatCapacity(gas.Properties.AtomCount);
+        GasData.LiquidMolarVolume[i] = SolarWeb.Pneuma.MathA.LiquidMath.LiquidMolarVolume(
+            gas.Properties.LiquidMolarVolume_m3, gas.Properties.MolarMass);
+        GasData.Solubility[i] = System.Math.Max(0f, gas.Properties.SolubilityMolPerKgSolvent);
+        GasData.EnthalpyOfFusion[i] = System.Math.Max(0f, gas.Properties.EnthalpyOfFusion_Jmol);
         GasData.ReferenceViscosity_uPas[i] = gas.Properties.ReferenceViscosity_uPas;
         GasData.SutherlandConstant_K[i] = gas.Properties.SutherlandConstant_K;
         GasData.ThermalConductivity_WmK[i] = gas.Properties.GasThermalConductivity_WmK;
@@ -157,15 +166,56 @@ namespace SolarWeb.Pneuma.Gas
       }
       GasData.CompositionOffsets[GasCount] = currentOffset;
 
-      // Build condensable gas index list (gases with AntoineA != 0).
+      // Rows that may hold a condensed phase, and therefore have to be snapshotted and transported.
+      //
+      // This list drives CopyPhaseSnapshots and ApplyConservativeRegionFlux — both of which are
+      // transport, not phase change. The phase-transition jobs do NOT use it: they iterate every gas
+      // and guard internally on AntoineA, so narrowing this list does not save them any work.
+      //
+      // Antoine data alone is the wrong test. A species only gets a liquid or solid row populated by
+      // a phase transition if it has Antoine coefficients, but a row can also be filled by direct
+      // injection — which is exactly how a nutrient tank dispenses KCl. Potassium chloride melts at
+      // 1043 K, so it is solid at station temperature, and the production def (like 26 of the 29
+      // shipped gases) carries melting and boiling points but no Antoine coefficients. Keyed on
+      // AntoineA it was classified non-condensable, so its solid row was never snapshotted and
+      // AccumulateRegionDiffusionFlux — which reads PreviousSolidUMoles to decide what to entrain —
+      // always saw zero. The entrainment code added to fix precisely that case could never fire.
+      //
+      // A defined melting point means the species has a solid phase that something could put into
+      // the grid, so it needs transporting. In practice that is every shipped gas; the list is kept
+      // rather than replaced with a plain GasCount loop so a species defined with no phase points at
+      // all still costs nothing.
       var tempCondensable = new List<int>();
       for (int i = 0; i < GasCount; i++)
-        if (GasData.AntoineA[i] != 0f) tempCondensable.Add(i);
+      {
+        bool canTransition = GasData.AntoineA[i] != 0f;
+        bool hasCondensedPhase = GasData.MeltingPoint_K[i] > 0f;
+        bool dissolves = GasData.Solubility[i] > 0f;
+        if (canTransition || hasCondensedPhase || dissolves) tempCondensable.Add(i);
+      }
       GasData.CondensableGasCount = tempCondensable.Count;
       GasData.CondensableGasIndices = new NativeArray<int>(
         tempCondensable.Count == 0 ? 1 : tempCondensable.Count, Allocator.Persistent);
       for (int i = 0; i < tempCondensable.Count; i++)
         GasData.CondensableGasIndices[i] = tempCondensable[i];
+
+      var tempAntoine = new List<int>();
+      bool hasSolutes = false;
+      float minAit = float.MaxValue;
+      for (int i = 0; i < GasCount; i++)
+      {
+        if (GasData.AntoineA[i] != 0f) tempAntoine.Add(i);
+        if (GasData.Solubility[i] > 0f) hasSolutes = true;
+        float ait = GasData.AutoIgnitionTemperature[i];
+        if (ait > 0f && GasData.OxidizingPotency[i] <= 0.5f && ait < minAit) minAit = ait;
+      }
+      GasData.AntoineGasCount = tempAntoine.Count;
+      GasData.AntoineGasIndices = new NativeArray<int>(
+        tempAntoine.Count == 0 ? 1 : tempAntoine.Count, Allocator.Persistent);
+      for (int i = 0; i < tempAntoine.Count; i++)
+        GasData.AntoineGasIndices[i] = tempAntoine[i];
+      GasData.HasSolutes = hasSolutes;
+      GasData.MinAutoIgnitionTemperature = minAit;
 
       // Final pass to resolve oxides correctly using the gas dictionary
       foreach (var gas in AllGases)
@@ -262,6 +312,10 @@ namespace SolarWeb.Pneuma.Gas
       GasData.ElementOxideStoichiometry.SafeDispose();
       GasData.MolarHeatCapacityCp.SafeDispose();
       GasData.MolarHeatCapacityCv.SafeDispose();
+      GasData.CondensedMolarHeatCapacity.SafeDispose();
+      GasData.LiquidMolarVolume.SafeDispose();
+      GasData.EnthalpyOfFusion.SafeDispose();
+      GasData.Solubility.SafeDispose();
       GasData.ReferenceViscosity_uPas.SafeDispose();
       GasData.SutherlandConstant_K.SafeDispose();
       GasData.ThermalConductivity_WmK.SafeDispose();
@@ -277,6 +331,7 @@ namespace SolarWeb.Pneuma.Gas
 
       GasData.MolarMassScaled.SafeDispose();
       GasData.CondensableGasIndices.SafeDispose();
+      GasData.AntoineGasIndices.SafeDispose();
     }
   }
 }

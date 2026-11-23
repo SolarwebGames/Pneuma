@@ -32,6 +32,14 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> ElementOxideStoichiometry; // [ElementIndex] -> Number of atoms of this element in one molecule of the oxide
     [ReadOnly] public NativeArray<float> MolarHeatCapacityCp;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityCv;
+    /// <summary>Molar heat capacity of the species as liquid or solid. See ThermalMath.CondensedMolarHeatCapacity.</summary>
+    [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity;
+    /// <summary>Liquid molar volume (m^3/mol). See LiquidMath.LiquidMolarVolume.</summary>
+    [ReadOnly] public NativeArray<float> LiquidMolarVolume;
+    /// <summary>Enthalpy of fusion, J/mol; 0 = not modelled. See GasProperties.EnthalpyOfFusion_Jmol.</summary>
+    [ReadOnly] public NativeArray<float> EnthalpyOfFusion;
+    /// <summary>Solubility, mol per kg of solvent; nonzero marks a solute. See GasProperties.SolubilityMolPerKgSolvent.</summary>
+    [ReadOnly] public NativeArray<float> Solubility;
     [ReadOnly] public NativeArray<float> S_Constants;
 
     // Transport properties (at 273.15 K reference, temperature-corrected at runtime)
@@ -59,6 +67,10 @@ namespace SolarWeb.Pneuma.Gas
     /// <summary>Indices of gases where AntoineA != 0 (condensable). Phase snapshot copies only these rows.</summary>
     [ReadOnly] public NativeArray<int> CondensableGasIndices;
     public int CondensableGasCount;
+    [ReadOnly] public NativeArray<int> AntoineGasIndices;
+    public int AntoineGasCount;
+    public bool HasSolutes;
+    public float MinAutoIgnitionTemperature;
 
     public bool IsCreated => MolarMass.IsCreated;
   }
