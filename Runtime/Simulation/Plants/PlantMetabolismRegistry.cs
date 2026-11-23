@@ -18,6 +18,12 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> InputMolarRatios;
     public NativeArray<float> InputMinPressuresPa;
     public NativeArray<bool> InputIsRoot;
+    /// <summary>
+    /// Growth bonus for an optional input at full supply (0.25 = 25% faster), or 0 for a required
+    /// one. A required input limits growth when short (Liebig); an optional one multiplies growth by
+    /// 1 + bonus * supply and costs nothing when absent.
+    /// </summary>
+    public NativeArray<float> InputGrowthBonus;
 
     // --- Reaction outputs: [profileIdx * MaxReagentsPerProfile + slot] ---
     /// <summary>Gas IDs for each output slot. -1 = unused.</summary>
@@ -45,6 +51,10 @@ namespace SolarWeb.Pneuma.Grid
     /// biomass. Runs the reaction backwards, so an unlit plant is a net O2 consumer.</summary>
     public NativeArray<float> RespirationFraction;
 
+    /// <summary>Efficiency below which growth ramps to zero (PlantNutrientGate.GrowthGate); 0 means
+    /// any efficiency above zero grows at the fertility-scaled rate.</summary>
+    public NativeArray<float> StarvationThreshold;
+
     /// <summary>Per-profile effective Corrosiveness, indexed [profileIdx * GasCount + gasId].
     /// Gases scoring below hazardThreshold are zeroed so they contribute no chemical stress.</summary>
     public NativeArray<float> EffectiveCorrosiveness;
@@ -63,6 +73,7 @@ namespace SolarWeb.Pneuma.Grid
       InputMolarRatios.Resize(slots);
       InputMinPressuresPa.Resize(slots);
       InputIsRoot.Resize(slots);
+      InputGrowthBonus.Resize(slots);
       OutputGasIds.Resize(slots);
       OutputMolarRatios.Resize(slots);
       OutputIsRoot.Resize(slots);
@@ -72,6 +83,7 @@ namespace SolarWeb.Pneuma.Grid
       ChemicalTolerance.Resize(profileCount);
       ReactionRateUMolPerSecond.Resize(profileCount);
       RespirationFraction.Resize(profileCount);
+      StarvationThreshold.Resize(profileCount);
       // Mark all slots as unused (-1); NativeArray zero-initialises by default
       for (int i = 0; i < slots; i++) { InputGasIds[i] = -1; OutputGasIds[i] = -1; }
     }
@@ -82,6 +94,7 @@ namespace SolarWeb.Pneuma.Grid
       InputMolarRatios.SafeDispose();
       InputMinPressuresPa.SafeDispose();
       InputIsRoot.SafeDispose();
+      InputGrowthBonus.SafeDispose();
       OutputGasIds.SafeDispose();
       OutputMolarRatios.SafeDispose();
       OutputIsRoot.SafeDispose();
@@ -91,6 +104,7 @@ namespace SolarWeb.Pneuma.Grid
       ChemicalTolerance.SafeDispose();
       ReactionRateUMolPerSecond.SafeDispose();
       RespirationFraction.SafeDispose();
+      StarvationThreshold.SafeDispose();
       EffectiveCorrosiveness.SafeDispose();
       EffectiveBioInterference.SafeDispose();
     }

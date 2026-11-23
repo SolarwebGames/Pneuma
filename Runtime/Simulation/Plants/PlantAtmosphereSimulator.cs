@@ -1,13 +1,21 @@
+using System;
 using Unity.Collections;
 using Unity.Jobs;
+using Unity.Mathematics;
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Plants;
 
 namespace SolarWeb.Pneuma.Simulation
 {
-  public class PlantAtmosphereSimulator
+  public class PlantAtmosphereSimulator : IDisposable
   {
     private readonly AtmosphereManager manager;
+
+    // Persistent scratch buffers reused across ticks so LimitPlantFlux does not allocate and
+    // zero ~750 KB of TempJob memory every tick.
+    private NativeArray<float> groupFluxScales;
+    private NativeArray<double> demandBuffer;
+    private NativeList<int> touchedDemandIndices;
 
     public PlantAtmosphereSimulator(AtmosphereManager manager)
     {
@@ -25,7 +33,7 @@ namespace SolarWeb.Pneuma.Simulation
       int groupCount = population.ProfileIdx.Length;
       if (groupCount == 0) return dependency;
 
-      var groupFluxScales = new NativeArray<float>(groupCount, Allocator.TempJob);
+      EnsureScratchBuffers(groupCount, state.GasCount * state.RegionStride);
 
       var evalJob = new EvaluatePlantAtmosphere
       {
@@ -41,6 +49,7 @@ namespace SolarWeb.Pneuma.Simulation
 
         InputGasIds = registry.InputGasIds,
         InputMinPressuresPa = registry.InputMinPressuresPa,
+        InputGrowthBonus = registry.InputGrowthBonus,
         InputIsRoot = registry.InputIsRoot,
         InputCounts = registry.InputCounts,
 
@@ -58,6 +67,9 @@ namespace SolarWeb.Pneuma.Simulation
         GroupCountSowing = population.CountSowing.AsArray(),
         GroupSumGrowthRate = population.SumGrowthRate.AsArray(),
         GroupSumBiomass = population.SumBiomass.AsArray(),
+        GroupSumGrowthFertile = population.SumGrowthFertile.IsCreated ? population.SumGrowthFertile.AsArray() : default,
+        GroupSumGrowthFixed = population.SumGrowthFixed.IsCreated ? population.SumGrowthFixed.AsArray() : default,
+        StarvationThreshold = registry.StarvationThreshold,
 
         GroupEfficiency = plantStates.Efficiency.AsArray(),
         GroupChemicalStress = plantStates.ChemicalStress.AsArray(),
@@ -65,21 +77,26 @@ namespace SolarWeb.Pneuma.Simulation
         GroupFluxScale = groupFluxScales,
 
         RegionUMoles = state.RegionGasComposition.uMoles,
-        RegionPressureKpa = state.RegionGasComposition.PressureKpa
+        RegionTotalUMoles = state.RegionGasComposition.TotalUMoles,
+        RegionPressureKpa = state.RegionGasComposition.PressureKpa,
+        RegionLiquidUMoles = state.LiquidComposition.uMoles,
+        GasSolubility = gasData.Solubility,
+        GasMolarMass = gasData.MolarMass
       };
 
       var evalHandle = evalJob.Schedule(groupCount, 64, dependency);
 
-      var accJob = new AccumulatePlantFlux
+      var limitJob = new LimitPlantFlux
       {
         GroupCount = groupCount,
-        SentinelRegionIndex = state.SentinelRegionIndex,
         RegionStride = state.RegionStride,
+        SentinelRegionIndex = state.SentinelRegionIndex,
         MaxReagentsPerProfile = PlantMetabolismRegistry.MaxReagentsPerProfile,
 
         InputGasIds = registry.InputGasIds,
         InputMolarRatios = registry.InputMolarRatios,
         InputIsRoot = registry.InputIsRoot,
+        InputGrowthBonus = registry.InputGrowthBonus,
         InputCounts = registry.InputCounts,
 
         OutputGasIds = registry.OutputGasIds,
@@ -90,24 +107,113 @@ namespace SolarWeb.Pneuma.Simulation
         GroupProfileIdx = population.ProfileIdx.AsArray(),
         GroupLeafRegionIdx = population.LeafRegionIdx.AsArray(),
         GroupRootInRegionIdx = population.RootInRegionIdx.AsArray(),
-        GroupRootOutRegionIdx = population.RootOutRegionIdx.AsArray(),
+
+        RegionUMoles = state.RegionGasComposition.uMoles,
+        RegionLiquidUMoles = state.LiquidComposition.uMoles,
 
         GroupFluxScale = groupFluxScales,
-        FluxAccumulator = state.RegionGasComposition.PlantNetFlux
+        GroupEfficiency = plantStates.Efficiency.AsArray(),
+        Demand = demandBuffer,
+        TouchedIndices = touchedDemandIndices
       };
+      evalHandle = limitJob.Schedule(evalHandle);
 
-      var accHandle = accJob.Schedule(state.GasCount, 1, evalHandle);
+      JobHandle accHandle;
+      if (groupCount <= 512)
+      {
+        accHandle = new AccumulatePlantFluxDirect
+        {
+          GroupCount = groupCount,
+          SentinelRegionIndex = state.SentinelRegionIndex,
+          RegionStride = state.RegionStride,
+          MaxReagentsPerProfile = PlantMetabolismRegistry.MaxReagentsPerProfile,
+
+          InputGasIds = registry.InputGasIds,
+          InputMolarRatios = registry.InputMolarRatios,
+          InputIsRoot = registry.InputIsRoot,
+          InputCounts = registry.InputCounts,
+
+          OutputGasIds = registry.OutputGasIds,
+          OutputMolarRatios = registry.OutputMolarRatios,
+          OutputIsRoot = registry.OutputIsRoot,
+          OutputCounts = registry.OutputCounts,
+
+          GroupProfileIdx = population.ProfileIdx.AsArray(),
+          GroupLeafRegionIdx = population.LeafRegionIdx.AsArray(),
+          GroupRootInRegionIdx = population.RootInRegionIdx.AsArray(),
+          GroupRootOutRegionIdx = population.RootOutRegionIdx.AsArray(),
+
+          GroupFluxScale = groupFluxScales,
+          FluxAccumulator = state.RegionGasComposition.PlantNetFlux
+        }.Schedule(evalHandle);
+      }
+      else
+      {
+        var accJob = new AccumulatePlantFlux
+        {
+          GroupCount = groupCount,
+          SentinelRegionIndex = state.SentinelRegionIndex,
+          RegionStride = state.RegionStride,
+          MaxReagentsPerProfile = PlantMetabolismRegistry.MaxReagentsPerProfile,
+
+          InputGasIds = registry.InputGasIds,
+          InputMolarRatios = registry.InputMolarRatios,
+          InputIsRoot = registry.InputIsRoot,
+          InputCounts = registry.InputCounts,
+
+          OutputGasIds = registry.OutputGasIds,
+          OutputMolarRatios = registry.OutputMolarRatios,
+          OutputIsRoot = registry.OutputIsRoot,
+          OutputCounts = registry.OutputCounts,
+
+          GroupProfileIdx = population.ProfileIdx.AsArray(),
+          GroupLeafRegionIdx = population.LeafRegionIdx.AsArray(),
+          GroupRootInRegionIdx = population.RootInRegionIdx.AsArray(),
+          GroupRootOutRegionIdx = population.RootOutRegionIdx.AsArray(),
+
+          GroupFluxScale = groupFluxScales,
+          FluxAccumulator = state.RegionGasComposition.PlantNetFlux
+        };
+        accHandle = accJob.Schedule(state.GasCount, math.max(1, state.GasCount / 8), evalHandle);
+      }
 
       var applyJob = new ApplyPlantFlux
       {
         RegionStride = state.RegionStride,
+        LiveRegionEnd = state.LiveRegionEnd,
         SentinelRegionIndex = state.SentinelRegionIndex,
 
         PlantNetFlux = state.RegionGasComposition.PlantNetFlux,
-        RegionUMoles = state.RegionGasComposition.uMoles
+        RegionUMoles = state.RegionGasComposition.uMoles,
+        RegionLiquidUMoles = state.LiquidComposition.uMoles
       };
 
-      return applyJob.Schedule(state.GasCount, 1, accHandle);
+      return applyJob.Schedule(state.GasCount, math.max(1, state.GasCount / 8), accHandle);
+    }
+
+    private void EnsureScratchBuffers(int groupCount, int demandSize)
+    {
+      if (!groupFluxScales.IsCreated || groupFluxScales.Length < groupCount)
+      {
+        if (groupFluxScales.IsCreated) groupFluxScales.Dispose();
+        groupFluxScales = new NativeArray<float>(math.max(groupCount, 64), Allocator.Persistent);
+      }
+
+      if (!demandBuffer.IsCreated || demandBuffer.Length < demandSize)
+      {
+        if (demandBuffer.IsCreated) demandBuffer.Dispose();
+        demandBuffer = new NativeArray<double>(demandSize, Allocator.Persistent);
+      }
+
+      if (!touchedDemandIndices.IsCreated)
+        touchedDemandIndices = new NativeList<int>(math.max(groupCount * 4, 64), Allocator.Persistent);
+    }
+
+    public void Dispose()
+    {
+      if (groupFluxScales.IsCreated) groupFluxScales.Dispose();
+      if (demandBuffer.IsCreated) demandBuffer.Dispose();
+      if (touchedDemandIndices.IsCreated) touchedDemandIndices.Dispose();
     }
   }
 }

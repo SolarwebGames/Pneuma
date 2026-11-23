@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -23,6 +23,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     // --- Plant Metabolic Reactions (SoA) ---
     [ReadOnly] public NativeArray<int> InputGasIds;        // [pIdx * MaxReagentsPerProfile + slot]
     [ReadOnly] public NativeArray<float> InputMinPressuresPa;
+    /// <summary>Growth bonus at full supply for an optional input; 0 marks a required one.</summary>
+    [ReadOnly] public NativeArray<float> InputGrowthBonus;
     [ReadOnly] public NativeArray<bool> InputIsRoot;
     [ReadOnly] public NativeArray<int> InputCounts;        // [pIdx]
 
@@ -41,10 +43,26 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<int> GroupCountSowing;
     [ReadOnly] public NativeArray<float> GroupSumGrowthRate;
     [ReadOnly] public NativeArray<float> GroupSumBiomass;
+    /// <summary>Optional split of GroupSumGrowthRate; see RegionPlantPopulation.SumGrowthFertile.</summary>
+    [ReadOnly] public NativeArray<float> GroupSumGrowthFertile;
+    [ReadOnly] public NativeArray<float> GroupSumGrowthFixed;
+    [ReadOnly] public NativeArray<float> StarvationThreshold; // [pIdx]
 
     // --- Grid State ---
     [ReadOnly] public NativeArray<long> RegionUMoles;      // [gasId * RegionStride + regIdx]
+    [ReadOnly] public NativeArray<long> RegionTotalUMoles;
     [ReadOnly] public NativeArray<float> RegionPressureKpa;
+    /// <summary>Liquid held per region; a root input present as liquid is available in full.</summary>
+    [ReadOnly] public NativeArray<long> RegionLiquidUMoles;
+    [ReadOnly] public NativeArray<float> GasSolubility; // [gas] nonzero marks a solute
+    [ReadOnly] public NativeArray<float> GasMolarMass;  // [gas] g/mol
+
+    /// <summary>
+    /// Concentration of a dissolved root input (mol per kg of solvent) at which roots get all they
+    /// need. 5 mmol/kg is the order of potassium in a Hoagland nutrient solution; a line carrying
+    /// less supplies proportionally less.
+    /// </summary>
+    public const float RootSoluteSaturationMolality = 0.005f;
 
     // --- Outputs (SoA) ---
     [WriteOnly] public NativeArray<float> GroupEfficiency;
@@ -78,49 +96,46 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       }
 
       // 1. Environmental Hazard Evaluation (Leaves and Roots)
-      float chemStress = 0f;
-      float bioInterference = 0f;
-      float radStress = 0f;
-
-      // Leaf-borne hazards
-      for (int g = 0; g < GasCount; g++)
-      {
-        long gasUMoles = RegionUMoles[(g * RegionStride) + leafReg];
-        float fraction = (float)gasUMoles / math.max(1, leafTotalMoles);
-        int profGasIdx = (pIdx * GasCount) + g;
-
-        chemStress += fraction * PerProfileCorrosiveness[profGasIdx];
-        bioInterference += fraction * PerProfileBioInterference[profGasIdx];
-        radStress += fraction * IonizingPotential[g];
-      }
+      ComputeRegionHazards(leafReg, leafTotalMoles, pIdx, out float leafChem, out float leafBio, out float leafRad);
+      float chemStress = leafChem;
+      float bioInterference = leafBio;
+      float radStress = leafRad;
 
       // Root-borne hazards (Input and Output pipes)
+      long rootInTotalMoles = 0;
       if (rootInReg >= 0)
       {
-        long rootInTotalMoles = GetTotalRegionUMoles(rootInReg);
-        for (int g = 0; g < GasCount; g++)
+        if (rootInReg == leafReg)
         {
-          long gasUMoles = RegionUMoles[(g * RegionStride) + rootInReg];
-          float fraction = (float)gasUMoles / math.max(1, rootInTotalMoles);
-          int profGasIdx = (pIdx * GasCount) + g;
-
-          chemStress += fraction * PerProfileCorrosiveness[profGasIdx];
-          bioInterference += fraction * PerProfileBioInterference[profGasIdx];
-          radStress += fraction * IonizingPotential[g];
+          rootInTotalMoles = leafTotalMoles;
+          chemStress += leafChem;
+          bioInterference += leafBio;
+          radStress += leafRad;
+        }
+        else
+        {
+          rootInTotalMoles = GetTotalRegionUMoles(rootInReg);
+          ComputeRegionHazards(rootInReg, rootInTotalMoles, pIdx, out float rc, out float rb, out float rr);
+          chemStress += rc;
+          bioInterference += rb;
+          radStress += rr;
         }
       }
       if (rootOutReg >= 0 && rootOutReg != rootInReg)
       {
-        long rootOutTotalMoles = GetTotalRegionUMoles(rootOutReg);
-        for (int g = 0; g < GasCount; g++)
+        if (rootOutReg == leafReg)
         {
-          long gasUMoles = RegionUMoles[(g * RegionStride) + rootOutReg];
-          float fraction = (float)gasUMoles / math.max(1, rootOutTotalMoles);
-          int profGasIdx = (pIdx * GasCount) + g;
-
-          chemStress += fraction * PerProfileCorrosiveness[profGasIdx];
-          bioInterference += fraction * PerProfileBioInterference[profGasIdx];
-          radStress += fraction * IonizingPotential[g];
+          chemStress += leafChem;
+          bioInterference += leafBio;
+          radStress += leafRad;
+        }
+        else
+        {
+          long rootOutTotalMoles = GetTotalRegionUMoles(rootOutReg);
+          ComputeRegionHazards(rootOutReg, rootOutTotalMoles, pIdx, out float rc, out float rb, out float rr);
+          chemStress += rc;
+          bioInterference += rb;
+          radStress += rr;
         }
       }
 
@@ -129,8 +144,11 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       float radAffinity = RadiationAffinity[pIdx];
       float finalRadStress = radAffinity < 0f ? radStress * math.abs(radAffinity) : 0f;
 
-      // 2. Metabolic Efficiency — Liebig's law over all input gases
+      // 2. Metabolic Efficiency â€” Liebig's law over the required inputs, times the boost from any
+      // optional ones (InputGrowthBonus > 0: a fertilizer the plant grows faster on but can do
+      // without).
       float efficiency = 1f;
+      float boost = 1f;
       int inCount = InputCounts[pIdx];
       for (int s = 0; s < inCount; s++)
       {
@@ -139,32 +157,35 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         if (gasId < 0) continue;
 
         bool isRoot = InputIsRoot[slot];
+        float bonus = InputGrowthBonus.IsCreated ? InputGrowthBonus[slot] : 0f;
+        bool optional = bonus > 0f;
 
         if (isRoot)
         {
           // Soil: the plant is in ordinary ground, which this simulation does not model, so its
-          // root needs are taken as satisfied.
+          // root needs are taken as satisfied, and there is no fertilizer line to gain from.
           if (rootInReg == PlantRootRegions.Soil) continue;
 
           // Any other negative value means the plant sits in a gas-fed grower whose input port
-          // reaches no network — it is connected to nothing and can draw nothing. Treating that
+          // reaches no network â€” it is connected to nothing and can draw nothing. Treating that
           // as soil, which testing only for a negative index used to do, let an entirely unpiped
-          // hydroponics basin grow at full speed.
-          if (rootInReg < 0) { efficiency = 0f; break; }
+          // hydroponics basin grow at full speed. An optional input is simply missed.
+          if (rootInReg < 0)
+          {
+            if (optional) continue;
+            efficiency = 0f;
+            break;
+          }
         }
 
         int targetReg = isRoot ? rootInReg : leafReg;
+        long targetMoles = isRoot ? rootInTotalMoles : leafTotalMoles;
+        float supply = Supply(slot, gasId, isRoot, targetReg, targetMoles);
 
-        long targetMoles = GetTotalRegionUMoles(targetReg);
-        float targetPressure = RegionPressureKpa[targetReg] * 1000f;
-
-        float partialPa = targetMoles > 0
-          ? ((float)RegionUMoles[gasId * RegionStride + targetReg] / targetMoles) * targetPressure
-          : 0f;
-
-        float minPa = math.max(0.01f, InputMinPressuresPa[slot]);
-        efficiency = math.min(efficiency, math.saturate(partialPa / minPa));
+        if (optional) boost *= 1f + bonus * supply;
+        else efficiency = math.min(efficiency, supply);
       }
+      efficiency *= boost;
 
       // Radiotrophic boost
       if (radAffinity > 0f) efficiency *= (1f + radStress * radAffinity);
@@ -176,8 +197,9 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       // 3. Prepare Flux Scale for Phase 2
       //
       // Photosynthesis tracks carbon fixation, which RimWorld already computes as Plant.GrowthRate
-      // (fertility × temperature × light × haze × drought, zero when blighted or too dark), summed
-      // per group by PlantTracker. Efficiency multiplies it rather than double-counting: the
+      // (fertility Ã— temperature Ã— light Ã— haze Ã— drought, zero when blighted or too dark), summed
+      // per group by PlantTracker. Efficiency is applied here, along the same fertility curve and
+      // starvation gate the plant patches use (see Photosynthesis), rather than double-counted: the
       // sampled GrowthRate carries no atmospheric gating, because PlantTracker re-seeds every
       // group's Efficiency to 1 before it reads GrowthRate, so both the FertilityGrid postfix and
       // PlantNutrientGate.GrowthGate see a neutral value during the scan.
@@ -187,13 +209,93 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       // signed: positive for an autotroph, whose respiration reverses its declared photosynthetic
       // reaction, and negative for a heterotroph such as a fungus, whose declared reaction is
       // already respiratory and is reinforced rather than reversed.
-      float photosynthesis = GroupSumGrowthRate[index] * efficiency;
+      float photosynthesis = Photosynthesis(index, pIdx, efficiency);
       float respiration = RespirationFraction[pIdx] * GroupSumBiomass[index];
       GroupFluxScale[index] = (photosynthesis - respiration) * ReactionRateUMolPerSecond[pIdx] * TimeStep;
     }
 
+    /// <summary>
+    /// The group's growth rate at efficiency <paramref name="e"/>, exactly as the plant patches
+    /// produce it: fertility scaled by e through vanilla's f*s + (1 - s) factor, then the
+    /// starvation gate. Without the split it falls back to the rate times e.
+    /// </summary>
+    private float Photosynthesis(int index, int pIdx, float e)
+    {
+      if (!GroupSumGrowthFertile.IsCreated || !GroupSumGrowthFixed.IsCreated
+          || index >= GroupSumGrowthFertile.Length || index >= GroupSumGrowthFixed.Length)
+        return GroupSumGrowthRate[index] * e;
+
+      float rate = e * GroupSumGrowthFertile[index] + GroupSumGrowthFixed[index];
+      float threshold = StarvationThreshold.IsCreated ? StarvationThreshold[pIdx] : 0f;
+      float gate = threshold <= 0f ? (e > 0f ? 1f : 0f) : math.saturate(e / threshold);
+      return rate * gate;
+    }
+
+    /// <summary>
+    /// How well one input is supplied, 0 to 1. Roots drink: a line carrying the input as liquid
+    /// supplies it however little of it is vapor (ApplyPlantFlux draws the liquid first), and a
+    /// dissolved input, a solute, is judged by its concentration. Anything else by its partial
+    /// pressure against the input's minimum.
+    /// </summary>
+    private float Supply(int slot, int gasId, bool isRoot, int targetReg, long targetMoles)
+    {
+      if (isRoot && RegionLiquidUMoles.IsCreated && RegionLiquidUMoles[gasId * RegionStride + targetReg] > 0)
+      {
+        bool solute = GasSolubility.IsCreated && GasSolubility[gasId] > 0f;
+        if (!solute) return 1f;
+        return math.saturate(Molality(gasId, targetReg) / RootSoluteSaturationMolality);
+      }
+
+      float targetPressure = RegionPressureKpa[targetReg] * 1000f;
+      float partialPa = targetMoles > 0
+        ? ((float)RegionUMoles[gasId * RegionStride + targetReg] / targetMoles) * targetPressure
+        : 0f;
+
+      float minPa = math.max(0.01f, InputMinPressuresPa[slot]);
+      return math.saturate(partialPa / minPa);
+    }
+
+    /// <summary>Dissolved moles of a solute per kg of the region's solvent (its non-solute liquid).</summary>
+    private float Molality(int gasId, int regIdx)
+    {
+      double solventKg = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        if (GasSolubility[g] > 0f) continue;
+        long l = RegionLiquidUMoles[g * RegionStride + regIdx];
+        if (l > 0) solventKg += l * 1e-9 * GasMolarMass[g];
+      }
+      if (solventKg <= 1e-9) return 0f;
+      return (float)(RegionLiquidUMoles[gasId * RegionStride + regIdx] * 1e-6 / solventKg);
+    }
+
+    private void ComputeRegionHazards(int regIdx, long totalMoles, int pIdx,
+        out float chemStress, out float bioInterference, out float radStress)
+    {
+      chemStress = 0f;
+      bioInterference = 0f;
+      radStress = 0f;
+      if (totalMoles <= 0) return;
+
+      float invTotal = 1f / (float)totalMoles;
+      int profBase = pIdx * GasCount;
+      for (int g = 0; g < GasCount; g++)
+      {
+        float c = PerProfileCorrosiveness[profBase + g];
+        float b = PerProfileBioInterference[profBase + g];
+        float r = IonizingPotential[g];
+        if (c == 0f && b == 0f && r == 0f) continue;
+
+        float fraction = (float)RegionUMoles[(g * RegionStride) + regIdx] * invTotal;
+        chemStress += fraction * c;
+        bioInterference += fraction * b;
+        radStress += fraction * r;
+      }
+    }
+
     private long GetTotalRegionUMoles(int regIdx)
     {
+      if (RegionTotalUMoles.IsCreated) return RegionTotalUMoles[regIdx];
       long total = 0;
       for (int g = 0; g < GasCount; g++) total += RegionUMoles[g * RegionStride + regIdx];
       return total;

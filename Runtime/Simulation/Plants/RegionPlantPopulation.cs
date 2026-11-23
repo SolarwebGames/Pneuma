@@ -31,6 +31,16 @@ namespace SolarWeb.Pneuma.Grid
     /// </summary>
     public NativeList<float> SumBiomass;
 
+    /// <summary>
+    /// SumGrowthRate split by how it answers to metabolic efficiency e. The plant patches scale
+    /// fertility by e, and vanilla's fertility factor is f*s + (1 - s), so a plant's growth is
+    /// e*Fertile + Fixed (times the starvation gate) rather than e times its rate: rice and potato,
+    /// at sensitivity 0.4, keep 60% of their growth at zero fertility. Gas exchange follows the same
+    /// curve so it tracks the food actually grown.
+    /// </summary>
+    public NativeList<float> SumGrowthFertile;
+    public NativeList<float> SumGrowthFixed;
+
     public void Initialize(int regionStride, int profileCount)
     {
       int initialCapacity = regionStride * profileCount;
@@ -43,6 +53,8 @@ namespace SolarWeb.Pneuma.Grid
       CountSowing = new NativeList<int>(initialCapacity, Allocator.Persistent);
       SumGrowthRate = new NativeList<float>(initialCapacity, Allocator.Persistent);
       SumBiomass = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      SumGrowthFertile = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      SumGrowthFixed = new NativeList<float>(initialCapacity, Allocator.Persistent);
     }
 
     public void Dispose()
@@ -56,6 +68,8 @@ namespace SolarWeb.Pneuma.Grid
       if (CountSowing.IsCreated) CountSowing.Dispose();
       if (SumGrowthRate.IsCreated) SumGrowthRate.Dispose();
       if (SumBiomass.IsCreated) SumBiomass.Dispose();
+      if (SumGrowthFertile.IsCreated) SumGrowthFertile.Dispose();
+      if (SumGrowthFixed.IsCreated) SumGrowthFixed.Dispose();
     }
   }
 }

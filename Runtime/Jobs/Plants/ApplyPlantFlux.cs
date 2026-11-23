@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -26,6 +26,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
   public struct ApplyPlantFlux : IJobParallelFor
   {
     public int RegionStride;
+    public int LiveRegionEnd;
     public int SentinelRegionIndex;
 
     [ReadOnly] public NativeArray<long> PlantNetFlux;
@@ -35,11 +36,15 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     // waived here exactly as it is on AccumulatePlantFlux.FluxAccumulator.
     [NativeDisableParallelForRestriction] public NativeArray<long> RegionUMoles;
 
+    /// <summary>Liquid per region. Consumption draws on it before the gas, as roots take up water.</summary>
+    [NativeDisableParallelForRestriction] public NativeArray<long> RegionLiquidUMoles;
+
     public void Execute(int gasId)
     {
       int baseIdx = gasId * RegionStride;
+      int end = LiveRegionEnd > 0 ? math.min(LiveRegionEnd, RegionStride) : RegionStride;
 
-      for (int r = 0; r < RegionStride; r++)
+      for (int r = 0; r < end; r++)
       {
         // The sentinel is the open outdoor boundary with no balance sheet. Outdoor plants
         // breathe against an infinite reservoir, so their flux is discarded rather than
@@ -49,6 +54,14 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         int idx = baseIdx + r;
         long flux = PlantNetFlux[idx];
         if (flux == 0) continue;
+
+        if (flux < 0 && RegionLiquidUMoles.IsCreated)
+        {
+          long liquid = RegionLiquidUMoles[idx];
+          long take = math.min(liquid, -flux);
+          RegionLiquidUMoles[idx] = liquid - take;
+          flux += take;
+        }
 
         RegionUMoles[idx] = math.max(0, RegionUMoles[idx] + flux);
       }
