@@ -43,9 +43,8 @@ namespace SolarWeb.Pneuma.Tests
       // The direct regression guard. Different face counts are the trigger: they are what made the
       // two clamp scales disagree between gases flowing one way and gases flowing the other.
       AtmosphereGrid grid;
-      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa))
+      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa, extraSealedFacesOnRegion1: 3))
       {
-        GiveRegionsDifferentFaceCounts(grid);
 
         // Same total moles on both sides, different composition — a pressure-neutral gradient, so
         // only the fraction-driven terms can move anything.
@@ -71,9 +70,8 @@ namespace SolarWeb.Pneuma.Tests
       // that gradEquilLimit binds on every gas, every tick. Conservation must survive the clamp,
       // not merely survive its absence.
       AtmosphereGrid grid;
-      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa))
+      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa, extraSealedFacesOnRegion1: 3))
       {
-        GiveRegionsDifferentFaceCounts(grid);
 
         // Effectively pure N2 against effectively pure O2 — the steepest gradient two gases allow.
         SeedRegion(grid, RegionA, RoomMolesPerRegion, n2Fraction: 0.999);
@@ -106,9 +104,8 @@ namespace SolarWeb.Pneuma.Tests
       // End-to-end shape of the reported bug: a pawn shifts one region's composition, leaves, and
       // the room goes on losing gas. Nothing crosses a boundary here, so room total must be flat.
       AtmosphereGrid grid;
-      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa))
+      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa, extraSealedFacesOnRegion1: 3))
       {
-        GiveRegionsDifferentFaceCounts(grid);
 
         // Region A as a pawn leaves it: depleted in O2 relative to its neighbour.
         SeedRegion(grid, RegionA, RoomMolesPerRegion, n2Fraction: 0.88);
@@ -167,12 +164,6 @@ namespace SolarWeb.Pneuma.Tests
     /// selection into a net mass flux. Regions of different shape inside one room differ this way
     /// naturally; the two-cell test sim does not, so it has to be arranged.
     /// </summary>
-    private static void GiveRegionsDifferentFaceCounts(AtmosphereGrid grid)
-    {
-      grid.RegionFaceBuffer.RegionFaceCounts[RegionA] = 1;
-      grid.RegionFaceBuffer.RegionFaceCounts[RegionB] = 4;
-    }
-
     private static void SeedRegion(AtmosphereGrid grid, int region, long totalUMoles, double n2Fraction)
     {
       grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, region)] = (long)(totalUMoles * n2Fraction);

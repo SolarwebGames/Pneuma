@@ -42,7 +42,11 @@ namespace SolarWeb.Pneuma.Tests
       {
         RegionA = RegionA,
         RegionB = RegionB,
-        FaceType = 1,
+        // FaceType 0 = wall. Not 1: roof/floor faces couple a region to the sentinel and have
+        // their permeability and conductance re-derived from the per-cell CellTop*/CellBottom*
+        // arrays by RecomputeDirtyFaceMetrics, which silently discards TotalPermeability and
+        // TotalConductance set here. This face joins two interior regions, so it is a wall.
+        FaceType = 0,
         TotalPermeability = 0.001f,
         TotalConductance = 0f,
         TotalSurfaceArea = 1f,
@@ -82,7 +86,11 @@ namespace SolarWeb.Pneuma.Tests
       {
         RegionA = RegionA,
         RegionB = RegionB,
-        FaceType = 1,
+        // FaceType 0 = wall. Not 1: roof/floor faces couple a region to the sentinel and have
+        // their permeability and conductance re-derived from the per-cell CellTop*/CellBottom*
+        // arrays by RecomputeDirtyFaceMetrics, which silently discards TotalPermeability and
+        // TotalConductance set here. This face joins two interior regions, so it is a wall.
+        FaceType = 0,
         TotalPermeability = 0.5f,
         TotalConductance = 0f,
         TotalSurfaceArea = 1f,
@@ -123,7 +131,11 @@ namespace SolarWeb.Pneuma.Tests
       {
         RegionA = RegionA, // tank
         RegionB = RegionB, // pressurized source
-        FaceType = 1,
+        // FaceType 0 = wall. Not 1: roof/floor faces couple a region to the sentinel and have
+        // their permeability and conductance re-derived from the per-cell CellTop*/CellBottom*
+        // arrays by RecomputeDirtyFaceMetrics, which silently discards TotalPermeability and
+        // TotalConductance set here. This face joins two interior regions, so it is a wall.
+        FaceType = 0,
         TotalPermeability = 0.5f,
         TotalConductance = 0f,
         TotalSurfaceArea = 1f,
@@ -161,20 +173,25 @@ namespace SolarWeb.Pneuma.Tests
     [Test]
     public void PumpWork_LevelOrDownhill_GeneratesNoHeat()
     {
+      // maxPumpPressure must be a real pump head: CalculatePumpWorkJ returns 0 outright when it is
+      // <= 0, which is how "this face has no pump" is expressed. Passing 0 here made the two
+      // zero-work assertions below pass for the wrong reason and made the uphill one unsatisfiable.
+      const float PumpHeadKpa = 200f;
+
       // Level pumping: no compression, no heat.
       Assert.AreEqual(0f, ThermalMath.CalculatePumpWorkJ(
           pDest: 100f, pSrc: 100f, tSrc: StartTempK,
-          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: 0f));
+          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: PumpHeadKpa));
 
       // Downhill pumping: destination below source, no compression work.
       Assert.AreEqual(0f, ThermalMath.CalculatePumpWorkJ(
           pDest: 100f, pSrc: 200f, tSrc: StartTempK,
-          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: 0f));
+          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: PumpHeadKpa));
 
       // Uphill pumping still charges real compression work.
       Assert.Greater(ThermalMath.CalculatePumpWorkJ(
           pDest: 200f, pSrc: 100f, tSrc: StartTempK,
-          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: 0f), 0f);
+          inflowUMoles: 1_000_000f, pumpRate: 1_000_000f, timeStep: 1f, maxPumpPressure: PumpHeadKpa), 0f);
     }
 
     private static void Run(AtmosphereManager manager, float seconds)
@@ -268,7 +285,27 @@ namespace SolarWeb.Pneuma.Tests
       config.CellPumpRate = new float[2];
       config.CellFlowDirX = new sbyte[2];
       config.CellFlowDirZ = new sbyte[2];
+      // Roof/floor transfer path, added to SimulationConfig after these fixtures were
+      // written. Zero means a sealed roof and floor with no vertical heat exchange, which
+      // is what these face-to-face mixing fixtures assume.
+      config.CellTopPermeability = new float[2];
+      config.CellTopConductivity = new float[2];
+      config.CellBottomPermeability = new float[2];
+      config.CellBottomConductivity = new float[2];
+      config.CellTopRadiativeConductivity = new float[2];
+      config.CellBottomRadiativeConductivity = new float[2];
+      config.CellTopCapacity = new float[2];
+      config.CellBottomCapacity = new float[2];
+      config.CellRadiativeConductivity = new float[2];
       config.CellFlags = new byte[2] { 0x08, 0x08 }; // bit3 = isSimulated
+      // AtmosphereGridBuilder dereferences CellFaces unconditionally, so it cannot be left null.
+      // An empty list gets the fixture as far as running, but note it is NOT sufficient for flow:
+      // the builder's face-metric recompute re-derives FaceGasPermeability from the cells behind each
+      // region face and leaves it at 0, i.e. a sealed face. Populating CellFaces with a cell pair
+      // does not fix it either - the recompute reads the RegionFaceToCell* mapping, which is built
+      // from another source. These fixtures need that mapping wired up before any flow assertion can
+      // pass. See the port notes.
+      config.CellFaces = new System.Collections.Generic.List<FaceLink>();
       config.LinkOffsets = new int[0];
       config.LinkCounts = new int[0];
       config.LinkStartWorldIndices = new int[0];

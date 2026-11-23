@@ -11,7 +11,25 @@ namespace SolarWeb.Pneuma.Tests
 {
   public static class TestSimulationHelper
   {
-    public static AtmosphereManager CreateTwoRegionSim(out AtmosphereGrid grid, float tempK = 293.15f, float pressureKpa = 101.325f)
+    /// <summary>
+    /// Runs the Phase 1 preamble that <see cref="AtmosphereManager.Tick"/> always performs before any
+    /// thermal or diffusion step: sync region physics, then gather the active-region list.
+    ///
+    /// Tests that drive a single sub-step directly (rather than calling Tick) must do this, for two
+    /// reasons. SyncAndPrecomputeRegions is what sets RegionStates.IsActive (from the region's
+    /// volume), and the "apply" half of every thermal pass iterates ActiveIndices - so without it the
+    /// list holds only the sentinel and no real region is ever written to. The compute halves run
+    /// over the face list and do produce flux, which is why a flux assertion can pass in the same
+    /// test where a temperature assertion fails.
+    /// </summary>
+    public static void PrimeRegionActivity(AtmosphereManager manager)
+    {
+      manager.RegionPhysics.DoSync().Complete();
+      manager.RegionPhysics.DoGatherActiveRegions().Complete();
+    }
+
+    public static AtmosphereManager CreateTwoRegionSim(out AtmosphereGrid grid, float tempK = 293.15f,
+        float pressureKpa = 101.325f, int extraSealedFacesOnRegion1 = 0)
     {
       var atoms = new List<AtomDefinition>
             {
@@ -77,13 +95,50 @@ namespace SolarWeb.Pneuma.Tests
                 },
         RegionFaces = new List<RegionFaceLink>
                 {
-                    new RegionFaceLink { RegionA = 0, RegionB = 1, FaceType = 1, TotalPermeability = 1.0f, TotalSurfaceArea = 1.0f }
+                    // FaceType 0 = wall. Not 1: roof and floor faces couple a region to the
+                    // sentinel, and RecomputeDirtyFaceMetrics re-derives their permeability and
+                    // conductance from the per-cell CellTop*/CellBottom* arrays, silently
+                    // discarding the TotalPermeability and TotalConductance set here. This face
+                    // joins two interior regions, so it is a wall.
+                    new RegionFaceLink { RegionA = 0, RegionB = 1, FaceType = 0, TotalPermeability = 1.0f, TotalSurfaceArea = 1.0f }
                 },
         RegionFaceCellPairOffsets = new List<int> { 0 },
         RegionFaceCellPairCounts = new List<int> { 1 },
         RegionFaceCellSimA = new List<int> { 0 },
         RegionFaceCellSimB = new List<int> { 1 }
       };
+
+      // Give region 1 additional faces so the two regions genuinely differ in face count.
+      //
+      // Callers used to do this by writing RegionFaceCounts[1] directly on the built grid, but that
+      // is a lie the allocation cannot back: RegionFaceIndices is sized from the real face count, so
+      // jobs walking region 1's face list read past the end of it. Burst with safety off tolerated
+      // the over-read; managed execution faults. Adding real faces keeps the builder's offsets,
+      // counts and indices consistent.
+      //
+      // They face the sentinel and are fully sealed - zero permeability, conductance and radiative
+      // conductance - so they add to the face count without moving mass or heat, which is what the
+      // face-count asymmetry tests need.
+      if (extraSealedFacesOnRegion1 > 0)
+      {
+        int sentinel = config.RegionCount + AtmosphereGrid.MaxDynRegions;
+        for (int i = 0; i < extraSealedFacesOnRegion1; i++)
+        {
+          config.RegionFaces.Add(new RegionFaceLink
+          {
+            RegionA = 1,
+            RegionB = sentinel,
+            FaceType = 0,
+            TotalPermeability = 0f,
+            TotalConductance = 0f,
+            TotalRadiativeConductance = 0f,
+            TotalSurfaceArea = 1.0f
+          });
+          // Parallel to RegionFaces; these faces aggregate no cell pairs.
+          config.RegionFaceCellPairOffsets.Add(config.RegionFaceCellSimA.Count);
+          config.RegionFaceCellPairCounts.Add(0);
+        }
+      }
 
       config.CellThermalConductivity = new float[2] { 0.1f, 0.1f };
       config.CellThermalCapacity = new float[2] { 1000f, 1000f };
@@ -96,12 +151,28 @@ namespace SolarWeb.Pneuma.Tests
       config.CellPumpRate = new float[2];
       config.CellFlowDirX = new sbyte[2];
       config.CellFlowDirZ = new sbyte[2];
+      // Roof/floor transfer path, added to SimulationConfig after these fixtures were
+      // written. Zero means a sealed roof and floor with no vertical heat exchange, which
+      // is what these face-to-face mixing fixtures assume.
+      config.CellTopRadiativeConductivity = new float[2];
+      config.CellBottomRadiativeConductivity = new float[2];
+      config.CellTopCapacity = new float[2];
+      config.CellBottomCapacity = new float[2];
+      config.CellRadiativeConductivity = new float[2];
       config.CellFlags = new byte[2] { 0x08, 0x08 }; // bit3 = isSimulated
       // The builder copies these unconditionally once CellThermalConductivity is set.
       config.CellTopPermeability = new float[2];
       config.CellTopConductivity = new float[2];
       config.CellBottomPermeability = new float[2];
       config.CellBottomConductivity = new float[2];
+      // AtmosphereGridBuilder dereferences CellFaces unconditionally, so it cannot be left null.
+      // An empty list gets the fixture as far as running, but note it is NOT sufficient for flow:
+      // the builder's face-metric recompute re-derives FaceGasPermeability from the cells behind each
+      // region face and leaves it at 0, i.e. a sealed face. Populating CellFaces with a cell pair
+      // does not fix it either - the recompute reads the RegionFaceToCell* mapping, which is built
+      // from another source. These fixtures need that mapping wired up before any flow assertion can
+      // pass. See the port notes.
+      config.CellFaces = new System.Collections.Generic.List<FaceLink>();
       config.LinkOffsets = new int[0];
       config.LinkCounts = new int[0];
       config.LinkStartWorldIndices = new int[0];

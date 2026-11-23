@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Timing harness for the hand-vectorised kernels. Deliberately a console app rather than NUnit
+    cases: test hosts add noise and run the suite on every build, and this wants quiet and warmup.
+
+    Measures the same FluxKernels the game runs, so there is no second implementation to drift.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>PneumaBench</AssemblyName>
+    <RootNamespace>SolarWeb.Pneuma.Bench</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Optimize>true</Optimize>
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <!-- Timing a Debug build measures the wrong thing. -->
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <!-- The game needs the compat assemblies beside the exe; there is no game around this host. -->
+    <PneumaCopyUnityCompat>true</PneumaCopyUnityCompat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- A bench run must not push an assembly into the live mod folder as a side effect. -->
+    <ProjectReference Include="..\Pneuma.dotnet.csproj">
+      <AdditionalProperties>PneumaDeployToKalyphos=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <Import Project="..\UnityCompat.targets" />
+
+</Project>

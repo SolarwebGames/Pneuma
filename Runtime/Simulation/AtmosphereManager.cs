@@ -75,6 +75,12 @@ namespace SolarWeb.Pneuma.Simulation
 
 		public AtmosphereManager(AtmosphereGrid state)
 		{
+			// ParallelWriter<T> reaches into NativeList's internal header to append atomically, because
+			// RimWorld's Unity compatibility layer ships no NativeList.ParallelWriter. Verify that
+			// mirrored layout once, here, so a compat-layer change fails loudly at startup instead of
+			// corrupting the heap from a worker thread.
+			Native.NativeListAccess.AssertLayout();
+
 			State = state;
 			Logger = new AtmosphereJobLogger();
 			DirtyFaceIndices = new Unity.Collections.NativeList<int>(64, Unity.Collections.Allocator.Persistent);
@@ -294,6 +300,10 @@ namespace SolarWeb.Pneuma.Simulation
 
 		public void Tick(float timeStep, int elapsedTicks = 1)
 		{
+			long totalStart = Logging.TickProfiler.Begin();
+			try
+			{
+			long stageStart = Logging.TickProfiler.Begin();
 			if (DirtyFaceIndices.Length > 0)
 			{
 				// A topology rebuild assigns a new grid to State, but this list persists on the manager,
@@ -364,7 +374,9 @@ namespace SolarWeb.Pneuma.Simulation
 				}.Schedule(DirtyFaceIndices.Length, 8).Complete();
 				DirtyFaceIndices.Clear();
 			}
+			Logging.TickProfiler.End(Logging.TickStage.RecomputeDirtyFaceMetrics, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			SimulationTick += elapsedTicks;
 			if (LoggingRemainingTicks > 0)
 			{
@@ -400,6 +412,7 @@ namespace SolarWeb.Pneuma.Simulation
 			// any job consumes the lists. Release builds trust that every per-face list is appended /
 			// sized in lockstep at the source (see RegionGraphMutator); the check is compiled out.
 			DebugValidateDynamicFaceLockstep();
+			Logging.TickProfiler.End(Logging.TickStage.PreJobSetup, stageStart);
 
 			JobHandle handle = default;
 
@@ -409,26 +422,36 @@ namespace SolarWeb.Pneuma.Simulation
 			void Trace(string job) => Logging.TickCrashTracer.Mark(SimulationTick, job);
 
 			// Update wind exposure map if needed.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("WindExposure");
 			handle = WindMap.UpdateWindExposure(handle);
 			handle = Complete_WindExposure(handle);
+			Logging.TickProfiler.End(Logging.TickStage.WindExposure, stageStart);
 
 			// === Phase 1: Region Physics Sync ===
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RegionSync");
 			handle = RegionPhysics.DoSync(handle);
 			handle = Complete_RegionSync(handle);
+			Logging.TickProfiler.End(Logging.TickStage.RegionSync, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("GatherActiveRegions");
 			handle = RegionPhysics.DoGatherActiveRegions(handle);
 			handle = Complete_GatherActiveRegions(handle);
+			Logging.TickProfiler.End(Logging.TickStage.GatherActiveRegions, stageStart);
 
 			// Precompute static and dynamic faces. In sequential mode these run one after the other;
 			// in parallel mode they overlap (both depend on handle, which is not yet completed).
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PrecomputeStaticFaces");
 			var staticFaceHandle = RegionPhysics.DoPrecomputeFacePhysics(timeStep, handle);
 			staticFaceHandle = Complete_PrecomputeStaticFaces(staticFaceHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PrecomputeStaticFaces, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PrecomputeDynamicFaces");
 			var dynamicFaceHandle = RegionPhysics.DoPrecomputeDynamicFacePhysics(timeStep, handle);
 			dynamicFaceHandle = Complete_PrecomputeDynamicFaces(dynamicFaceHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PrecomputeDynamicFaces, stageStart);
 
 			// === Phase 2: Parallel Simulation Pipelines ===
 
@@ -437,9 +460,11 @@ namespace SolarWeb.Pneuma.Simulation
 			bool updateBiological = ticksSinceBiologicalDangerUpdate >= 4;
 			if (updateBiological) ticksSinceBiologicalDangerUpdate = 0;
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DangerScan");
 			var dangerHandle = DangerScanner.DoComputeDanger(handle, updateBiological);
 			dangerHandle = Complete_DangerScan(dangerHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DangerScan, stageStart);
 
 			// Branch B: Region + Dynamic Diffusion (after both precompute jobs)
 			var precomputeDone = JobHandle.CombineDependencies(staticFaceHandle, dynamicFaceHandle);
@@ -451,20 +476,28 @@ namespace SolarWeb.Pneuma.Simulation
 			// pipeline below. No-op unless TransportMassLedgerEnabled.
 			DebugBeginTransportMassLedger();
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RegionGasDiffusion");
 			var regionGasHandle = RegionDiffusion.DoGasDiffusion(timeStep, precomputeDone);
 			regionGasHandle = Complete_RegionGasDiffusion(regionGasHandle);
+			Logging.TickProfiler.End(Logging.TickStage.RegionGasDiffusion, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DynamicGasDiffusion");
 			var dynamicGasHandle = DynamicDiffusion.DoGasDiffusion(timeStep, precomputeDone);
 			dynamicGasHandle = Complete_DynamicGasDiffusion(dynamicGasHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DynamicGasDiffusion, stageStart);
 
 			// Sum total flux for liquid entrainment
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("SumRegionFlux");
 			var sumRegionHandle = RegionDiffusion.DoSumTotalFlux(regionGasHandle);
 			sumRegionHandle = Complete_SumRegionFlux(sumRegionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.SumRegionFlux, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("SumDynamicFlux");
 			var sumDynamicHandle = DynamicDiffusion.DoSumTotalFlux(dynamicGasHandle);
 			sumDynamicHandle = Complete_SumDynamicFlux(sumDynamicHandle);
+			Logging.TickProfiler.End(Logging.TickStage.SumDynamicFlux, stageStart);
 
 			// --- CONSERVATIVE GAS FLUX PIPELINE ---
 			// 1. No clear pass: ApplyConservativeRegionFlux zeroes each pending delta as it consumes
@@ -473,19 +506,25 @@ namespace SolarWeb.Pneuma.Simulation
 			var clearHandle = JobHandle.CombineDependencies(sumRegionHandle, sumDynamicHandle);
 
 			// 2. Accumulate static faces
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("AccumulateStaticFlux");
-			var accumulateStaticHandle = RegionDiffusion.DoAccumulateFlux(clearHandle);
+			var accumulateStaticHandle = RegionDiffusion.DoAccumulateFlux(timeStep, clearHandle);
 			accumulateStaticHandle = Complete_ApplyRegionGasFlux(accumulateStaticHandle);
+			Logging.TickProfiler.End(Logging.TickStage.AccumulateStaticFlux, stageStart);
 
 			// 3. Accumulate dynamic faces
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("AccumulateDynamicFlux");
-			var accumulateDynamicHandle = DynamicDiffusion.DoAccumulateFlux(accumulateStaticHandle);
+			var accumulateDynamicHandle = DynamicDiffusion.DoAccumulateFlux(timeStep, accumulateStaticHandle);
 			accumulateDynamicHandle = Complete_ApplyDynamicGasFlux(accumulateDynamicHandle);
+			Logging.TickProfiler.End(Logging.TickStage.AccumulateDynamicFlux, stageStart);
 
 			// 4. Apply all accumulated deltas to regions
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("ApplyConservativeFlux");
 			var finalApplyHandle = RegionDiffusion.DoApplyConservativeFlux(accumulateDynamicHandle);
 			finalApplyHandle = Complete_ApplyDynamicGasFlux(finalApplyHandle);
+			Logging.TickProfiler.End(Logging.TickStage.ApplyConservativeFlux, stageStart);
 
 			// Closes the transport window. Everything after this point (combustion, phase change,
 			// metabolism) legitimately changes mole counts, so the invariant must end here.
@@ -493,129 +532,192 @@ namespace SolarWeb.Pneuma.Simulation
 			DebugEndTransportMassLedger(finalApplyHandle);
 
 			// Conductive thermal flux — dynamic must run after static (same TemperatureK array).
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RegionConductiveThermal");
 			var regionThermalHandle = RegionDiffusion.DoThermalFlux(timeStep, finalApplyHandle);
 			regionThermalHandle = Complete_RegionConductiveThermal(regionThermalHandle);
+			Logging.TickProfiler.End(Logging.TickStage.RegionConductiveThermal, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DynamicConductiveThermal");
 			var dynamicThermalHandle = DynamicDiffusion.DoThermalFlux(timeStep, regionThermalHandle);
 			dynamicThermalHandle = Complete_DynamicConductiveThermal(dynamicThermalHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DynamicConductiveThermal, stageStart);
 
 			// Advective thermal: applied only to the receiving region using the pre-tick
 			// PreviousTemperatureK snapshot (set by SyncRegionTotalMoles in Phase 1).
 			// Static advective first; dynamic advective second because it can write to static slots.
 			var conductionDone = JobHandle.CombineDependencies(regionThermalHandle, dynamicThermalHandle);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RegionAdvectiveThermal");
 			var regionAdvectiveHandle = RegionDiffusion.DoAdvectiveThermal(timeStep, conductionDone);
 			regionAdvectiveHandle = Complete_RegionAdvectiveThermal(regionAdvectiveHandle);
+			Logging.TickProfiler.End(Logging.TickStage.RegionAdvectiveThermal, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DynamicAdvectiveThermal");
 			var dynamicAdvectiveHandle = DynamicDiffusion.DoAdvectiveThermal(timeStep, regionAdvectiveHandle);
 			dynamicAdvectiveHandle = Complete_DynamicAdvectiveThermal(dynamicAdvectiveHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DynamicAdvectiveThermal, stageStart);
 
 			// Solid conduction and radiation through structure — dynamic after static, same array rule.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RegionSolidThermal");
 			var regionSolidHandle = RegionDiffusion.DoSolidThermalFlux(timeStep, dynamicAdvectiveHandle);
 			regionSolidHandle = Complete_RegionSolidThermal(regionSolidHandle);
+			Logging.TickProfiler.End(Logging.TickStage.RegionSolidThermal, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DynamicSolidThermal");
 			var dynamicSolidHandle = DynamicDiffusion.DoSolidThermalFlux(timeStep, regionSolidHandle);
 			dynamicSolidHandle = Complete_DynamicSolidThermal(dynamicSolidHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DynamicSolidThermal, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("StructuralThermalPasses");
 			var thermalDone = RegionDiffusion.DoStructuralThermalPasses(timeStep, dynamicSolidHandle);
 			thermalDone = Complete_StructureAndMassThermal(thermalDone);
+			Logging.TickProfiler.End(Logging.TickStage.StructuralThermalPasses, stageStart);
 
 			// Reactions depend on fully updated region state
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("Combustion");
 			var regionHandle = RegionReactions.DoProcessCombustion(timeStep, thermalDone);
 			regionHandle = Complete_Combustion(regionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.Combustion, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PhaseTransitions");
 			regionHandle = RegionReactions.DoPhaseTransitions(timeStep, regionHandle);
 			regionHandle = Complete_PhaseTransitions(regionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PhaseTransitions, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("SolidPhaseTransitions");
 			regionHandle = RegionReactions.DoSolidPhaseTransitions(timeStep, regionHandle);
 			regionHandle = Complete_SolidPhaseTransitions(regionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.SolidPhaseTransitions, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DetectIgnition");
 			regionHandle = RegionReactions.DoDetectIgnition(regionHandle);
 			regionHandle = Complete_DetectIgnition(regionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DetectIgnition, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DetectOverpressure");
 			regionHandle = Overpressure.DoDetectOverpressure(regionHandle);
 			regionHandle = Complete_DetectOverpressure(regionHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DetectOverpressure, stageStart);
 
 			// Detect expanding pressure fronts, then equilibrated dynamic regions
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DetectBloom");
 			var bloomHandle = DynamicDiffusion.DoDetectBloom(thermalDone);
 			bloomHandle = Complete_DetectBloom(bloomHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DetectBloom, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("DetectEquilibrium");
 			var equilibriumHandle = DynamicDiffusion.DoDetectEquilibrium(bloomHandle);
 			equilibriumHandle = Complete_DetectEquilibrium(equilibriumHandle);
+			Logging.TickProfiler.End(Logging.TickStage.DetectEquilibrium, stageStart);
 
 			// Combine all simulation branches before final systems
-			var combinedHandle = JobHandle.CombineDependencies(regionHandle, dangerHandle, equilibriumHandle);
+			var combinedHandle = JobHandles.Combine(regionHandle, dangerHandle, equilibriumHandle);
 
 			// === Phase 3: Final Systems ===
 			// Simplified metabolism and plants run first so they stage gas exchange requests
 			// before the exchanger processes them this tick.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("SimplifiedMetabolism");
 			var simplifiedHandle = SimplifiedMetabolism.DoUpdate(timeStep, combinedHandle);
 			simplifiedHandle = Complete_SimplifiedMetabolism(simplifiedHandle);
+			Logging.TickProfiler.End(Logging.TickStage.SimplifiedMetabolism, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PlantSimulator");
 			var plantHandle = PlantSimulator.DoUpdate(timeStep, combinedHandle);
 			plantHandle = Complete_PlantSimulator(plantHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PlantSimulator, stageStart);
 			var preExchangerHandle = JobHandle.CombineDependencies(simplifiedHandle, plantHandle);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("GasExchanges");
 			var simplifiedExchangerHandle = ExchangerSimulator.DoGasExchanges(timeStep, preExchangerHandle);
 			simplifiedExchangerHandle = Complete_GasExchanges(simplifiedExchangerHandle);
+			Logging.TickProfiler.End(Logging.TickStage.GasExchanges, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("RoomTemperatureDeltas");
 			var roomTempDeltaHandle = Maintenance.DoCalculateRoomTemperatureDeltas(simplifiedExchangerHandle);
 			roomTempDeltaHandle = Complete_RoomTemperatureDeltas(roomTempDeltaHandle);
+			Logging.TickProfiler.End(Logging.TickStage.RoomTemperatureDeltas, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("AggregateRoomData");
 			var roomAggregateHandle = Maintenance.DoAggregateRoomData(roomTempDeltaHandle);
 			roomAggregateHandle = Complete_AggregateRoomData(roomAggregateHandle);
+			Logging.TickProfiler.End(Logging.TickStage.AggregateRoomData, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("Visuals");
 			var visualsHandle = Visuals.ScheduleVisualsJobs(roomAggregateHandle);
 			visualsHandle = Complete_Visuals(visualsHandle);
+			Logging.TickProfiler.End(Logging.TickStage.VisualsSchedule, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("Breathe");
 			var metabolismHandle = RespiratorySimulator.DoBreathe(timeStep, simplifiedExchangerHandle);
 			metabolismHandle = Complete_Breathe(metabolismHandle);
+			Logging.TickProfiler.End(Logging.TickStage.Breathe, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("MetabolismPrecompute");
 			metabolismHandle = RespiratorySimulator.DoPrecompute(metabolismHandle);
 			metabolismHandle = Complete_MetabolismPrecompute(metabolismHandle);
+			Logging.TickProfiler.End(Logging.TickStage.MetabolismPrecompute, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PlasmaDiffusion");
 			metabolismHandle = PlasmaSimulator.DoPlasmaDiffusion(timeStep, metabolismHandle);
 			metabolismHandle = Complete_PlasmaDiffusion(metabolismHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PlasmaDiffusion, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("MetabolicReactions");
 			metabolismHandle = PlasmaSimulator.DoMetabolicReactions(timeStep, metabolismHandle);
 			metabolismHandle = Complete_MetabolicReactions(metabolismHandle);
+			Logging.TickProfiler.End(Logging.TickStage.MetabolicReactions, stageStart);
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("PlasmaFiltration");
 			metabolismHandle = PlasmaSimulator.DoPlasmaFiltration(timeStep, metabolismHandle);
 			metabolismHandle = Complete_PlasmaFiltration(metabolismHandle);
+			Logging.TickProfiler.End(Logging.TickStage.PlasmaFiltration, stageStart);
 
 			// Final synchronization — explicitly combine all branches so that every job
 			// (including deferred ActiveIndices consumers) is guaranteed complete before
 			// the next frame's main-thread ActiveIndices.Clear() runs.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("FinalCombine");
 			var allSimHandles = JobHandle.CombineDependencies(thermalDone, equilibriumHandle);
-			allSimHandles = JobHandle.CombineDependencies(allSimHandles, dangerHandle, visualsHandle);
-			var combinedFinalHandle = JobHandle.CombineDependencies(metabolismHandle, roomAggregateHandle, allSimHandles);
+			allSimHandles = JobHandles.Combine(allSimHandles, dangerHandle, visualsHandle);
+			var combinedFinalHandle = JobHandles.Combine(metabolismHandle, roomAggregateHandle, allSimHandles);
 			combinedFinalHandle.Complete();
+			Logging.TickProfiler.End(Logging.TickStage.FinalCombine, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Visuals.FinalizeVisuals();
+			Logging.TickProfiler.End(Logging.TickStage.VisualsFinalize, stageStart);
 
 			// Main-thread: merge equilibrated dynamic regions back into their parents.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("AbsorbEquilibrated");
 			RegionGraphMutator.AbsorbEquilibrated();
+			Logging.TickProfiler.End(Logging.TickStage.AbsorbEquilibrated, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			RespiratorySimulator.DoExternalProviderPostStep();
 
 			MetabolismLifecycle.DoCheckMetabolismThresholds();
 			MetabolismLifecycle.DoMetabolismCallbacks();
+			Logging.TickProfiler.End(Logging.TickStage.PostStepCallbacks, stageStart);
 
 			// Reached the end of the tick without crashing.
 			Logging.TickCrashTracer.MarkTickComplete(SimulationTick);
+			}
+			finally
+			{
+				Logging.TickProfiler.End(Logging.TickStage.TotalTick, totalStart);
+			}
 		}
 
 		public static JobHandle CompleteIfNeeded(JobHandle handle)
@@ -977,6 +1079,7 @@ namespace SolarWeb.Pneuma.Simulation
 			State.Dispose();
 			GasRegistry.Dispose();
 			WindMap.Dispose();
+			PlantSimulator.Dispose();
 			if (DirtyFaceIndices.IsCreated) DirtyFaceIndices.Dispose();
 		}
 	}

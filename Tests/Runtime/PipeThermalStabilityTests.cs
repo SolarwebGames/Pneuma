@@ -260,7 +260,27 @@ namespace SolarWeb.Pneuma.Tests
       config.CellPumpRate = new float[2];
       config.CellFlowDirX = new sbyte[2];
       config.CellFlowDirZ = new sbyte[2];
+      // Roof/floor transfer path, added to SimulationConfig after these fixtures were
+      // written. Zero means a sealed roof and floor with no vertical heat exchange, which
+      // is what these face-to-face mixing fixtures assume.
+      config.CellTopPermeability = new float[2];
+      config.CellTopConductivity = new float[2];
+      config.CellBottomPermeability = new float[2];
+      config.CellBottomConductivity = new float[2];
+      config.CellTopRadiativeConductivity = new float[2];
+      config.CellBottomRadiativeConductivity = new float[2];
+      config.CellTopCapacity = new float[2];
+      config.CellBottomCapacity = new float[2];
+      config.CellRadiativeConductivity = new float[2];
       config.CellFlags = new byte[2] { 0x08, 0x08 }; // bit3 = isSimulated
+      // AtmosphereGridBuilder dereferences CellFaces unconditionally, so it cannot be left null.
+      // An empty list gets the fixture as far as running, but note it is NOT sufficient for flow:
+      // the builder's face-metric recompute re-derives FaceGasPermeability from the cells behind each
+      // region face and leaves it at 0, i.e. a sealed face. Populating CellFaces with a cell pair
+      // does not fix it either - the recompute reads the RegionFaceToCell* mapping, which is built
+      // from another source. These fixtures need that mapping wired up before any flow assertion can
+      // pass. See the port notes.
+      config.CellFaces = new System.Collections.Generic.List<FaceLink>();
       config.LinkOffsets = new int[0];
       config.LinkCounts = new int[0];
       config.LinkStartWorldIndices = new int[0];

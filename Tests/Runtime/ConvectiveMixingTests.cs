@@ -51,6 +51,9 @@ namespace SolarWeb.Pneuma.Tests
 
     private const float RegionVolume = 25f;
 
+    /// <summary>Temperature spread both rooms are seeded with: +10 K and -10 K about ambient.</summary>
+    private const float InitialGapK = 20f;
+
     // ---------------------------------------------------------------- unit-level
 
     [Test]
@@ -140,25 +143,55 @@ namespace SolarWeb.Pneuma.Tests
     [Test]
     public void Heat_EqualizesBetweenRooms_WithinTargetTime()
     {
-      // The calibration gate for EddyExchangeVelocityMS. Two equal rooms, 20 K apart, joined by an
-      // open face. tau = C / (2 h); the constant targets roughly two real minutes for gas-only
-      // heat capacity. Asserted as a band rather than a point so ordinary retuning does not break
-      // the test, but a stall or a runaway does.
+      // The calibration gate for EddyExchangeVelocityMS. It measures the e-folding time of the
+      // temperature gap directly and checks it against the constant's documented target, rather
+      // than checking a single gap at a single moment.
+      //
+      // Two things make that necessary.
+      //
+      // It seeds from pressure equilibrium (SeedAirAtTemperature). Seeding equal MOLES at different
+      // temperatures leaves a pressure gradient, and equalising it moves energy on its own through
+      // adiabatic flow work - 5.6 K of a 20 K spread, measured, and quickly, as a one-shot
+      // transient. The previous form of this gate seeded 20 K apart at equal moles and asserted the
+      // gap had halved after 120 s, so most of what it measured was that transient: it passed over a
+      // wide range of eddy velocities and could not see the constant drift at all. It did not fail
+      // when the real tail rate was 1.8x slower than this constant claims.
+      //
+      // And it measures a RATIO across a window rather than an absolute gap, so the result does not
+      // depend on where the run happens to start. The decay is a clean exponential: measured ratios
+      // per 50 s over a 10x range of gap sizes were 0.787, 0.790, 0.792 ... which also confirms the
+      // buoyancy term is not what is driving it here (vBuoy grows with dT, so a buoyancy-dominated
+      // decay would visibly slow as the gap closed). This window therefore gates the eddy floor.
       AtmosphereGrid grid;
       using (var manager = CreateSim(out grid, OpenFace(), RegionVolume, RegionVolume))
       {
-        SeedAir(grid, RegionA);
-        SeedAir(grid, RegionB);
-        grid.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 10f;
-        grid.RegionPhysicsBuffer.TemperatureK[RegionB] = StartTempK - 10f;
+        SeedAirAtTemperature(grid, RegionA, StartTempK + 2f);
+        SeedAirAtTemperature(grid, RegionB, StartTempK - 2f);
 
-        float initialGap = 20f;
-        Run(manager, seconds: 120f);
-        float gap = TempGap(grid);
+        // Clear the opening transient before sampling.
+        Run(manager, seconds: 60f);
+        float gapStart = TempGap(grid);
 
-        Assert.Less(gap, initialGap * 0.5f,
-            $"Rooms should be most of the way to equilibrium after two minutes (gap {gap:F2} K).");
-        Assert.Greater(gap, 0f, "Temperatures must not cross over.");
+        const float WindowSeconds = 200f;
+        Run(manager, seconds: WindowSeconds);
+        float gapEnd = TempGap(grid);
+
+        Assert.Greater(gapEnd, 0f, "Temperatures must not cross over.");
+        Assert.Less(gapEnd, gapStart,
+            $"The gap must keep closing, not stall. {gapStart:F4} K -> {gapEnd:F4} K.");
+
+        float tau = WindowSeconds / (float)System.Math.Log(gapStart / gapEnd);
+
+        // tau = V / (2 * v * A * openness) = 25 / (2 * 0.014 * 7.5 * 1.0) = 119 s for this geometry,
+        // which is the "roughly two real minutes" EddyExchangeVelocityMS documents. The band is wide
+        // enough that ordinary retuning of the constant does not break the test, and tight enough
+        // that a 1.8x drift does.
+        const float TargetTauSeconds = 119f;
+        Assert.That(tau, Is.InRange(TargetTauSeconds * 0.6f, TargetTauSeconds * 1.6f),
+            $"Thermal equalisation e-folding time is {tau:F0} s against a documented target of " +
+            $"{TargetTauSeconds:F0} s (gap {gapStart:F4} K -> {gapEnd:F4} K over {WindowSeconds:F0} s). " +
+            $"Either EddyExchangeVelocityMS no longer delivers its calibrated rate, or the target in " +
+            $"its summary is stale - tau scales inversely with it.");
       }
     }
 
@@ -195,10 +228,8 @@ namespace SolarWeb.Pneuma.Tests
       float openGap;
       using (var manager = CreateSim(out gridOpen, OpenFace(), RegionVolume, RegionVolume))
       {
-        SeedAir(gridOpen, RegionA);
-        SeedAir(gridOpen, RegionB);
-        gridOpen.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 10f;
-        gridOpen.RegionPhysicsBuffer.TemperatureK[RegionB] = StartTempK - 10f;
+        SeedAirAtTemperature(gridOpen, RegionA, StartTempK + 10f);
+        SeedAirAtTemperature(gridOpen, RegionB, StartTempK - 10f);
         Run(manager, seconds: 60f);
         openGap = TempGap(gridOpen);
       }
@@ -207,17 +238,22 @@ namespace SolarWeb.Pneuma.Tests
       float doorGap;
       using (var manager = CreateSim(out gridDoor, DoorFace(), RegionVolume, RegionVolume))
       {
-        SeedAir(gridDoor, RegionA);
-        SeedAir(gridDoor, RegionB);
-        gridDoor.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 10f;
-        gridDoor.RegionPhysicsBuffer.TemperatureK[RegionB] = StartTempK - 10f;
+        SeedAirAtTemperature(gridDoor, RegionA, StartTempK + 10f);
+        SeedAirAtTemperature(gridDoor, RegionB, StartTempK - 10f);
         Run(manager, seconds: 60f);
         doorGap = TempGap(gridDoor);
       }
 
-      Assert.Greater(doorGap, openGap * 4f,
-          $"A closed door must retain heat far better than an open face " +
-          $"(door gap {doorGap:F2} K vs open gap {openGap:F2} K).");
+      // Compare heat MOVED, not the gap that remains. Both rooms start 20 K apart, so the gap can
+      // only shrink and "doorGap > openGap * 4" demands 37 K from a 20 K spread - unsatisfiable for
+      // any openGap above 5 K, whatever the simulation does.
+      float openMoved = InitialGapK - openGap;
+      float doorMoved = InitialGapK - doorGap;
+
+      Assert.Less(doorMoved, openMoved * 0.25f,
+          $"A closed door must retain heat far better than an open face. " +
+          $"Open moved {openMoved:F2} K, door moved {doorMoved:F2} K " +
+          $"(ratio {openMoved / doorMoved:F2}x, door gap {doorGap:F2} K vs open gap {openGap:F2} K).");
       Assert.Greater(doorGap, 15f, "A closed door should leak only slowly over a minute.");
     }
 
@@ -390,9 +426,35 @@ namespace SolarWeb.Pneuma.Tests
       SetComposition(grid, region, n2Frac: 0.79f);
     }
 
+    /// <summary>
+    /// Seeds a region with air at <paramref name="tempK"/>, scaling the mole count so that every
+    /// region seeded this way starts at the SAME pressure (n*T is held constant at equal volume).
+    ///
+    /// Seeding equal MOLES at different temperatures instead leaves a pressure gradient - 6.9 kPa
+    /// for a 20 K spread - and equalising that gradient moves energy on its own, by adiabatic
+    /// expansion on the hot side and compression on the cold side (ThermalMath.CalculateFlowWorkJoules).
+    /// Measured, that accounts for 5.6 K of a 20 K spread and it happens through any face that is
+    /// not perfectly sealed, however small its permeability. A test that means to measure the
+    /// openness-gated convective path has to start from pressure equilibrium or that term swamps it:
+    /// with equal moles an open face and a near-sealed door close the gap 10.7 K vs 6.1 K (1.7x),
+    /// and from equal pressure the same pair gives 7.2 K vs 0.08 K (91x).
+    /// </summary>
+    private static void SeedAirAtTemperature(AtmosphereGrid grid, int region, float tempK)
+    {
+      grid.RegionPhysicsBuffer.TemperatureK[region] = tempK;
+
+      long total = (long)(SeedTotalUMoles * (StartTempK / tempK));
+      grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, region)] = (long)(total * 0.79);
+      grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(O2, region)] = (long)(total * 0.21);
+      grid.RecalculateRegionPressure(region);
+    }
+
+    /// <summary>Moles a region is seeded with at <see cref="StartTempK"/>: ~101 kPa in 25 m^3.</summary>
+    private const long SeedTotalUMoles = 1_040_000_000L;
+
     private static void SetComposition(AtmosphereGrid grid, int region, float n2Frac)
     {
-      const long total = 1_040_000_000L;
+      const long total = SeedTotalUMoles;
       grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, region)] = (long)(total * n2Frac);
       grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(O2, region)] = (long)(total * (1f - n2Frac));
       grid.RecalculateRegionPressure(region);
@@ -523,7 +585,27 @@ namespace SolarWeb.Pneuma.Tests
       config.CellPumpRate = new float[2];
       config.CellFlowDirX = new sbyte[2];
       config.CellFlowDirZ = new sbyte[2];
+      // Roof/floor transfer path, added to SimulationConfig after these fixtures were
+      // written. Zero means a sealed roof and floor with no vertical heat exchange, which
+      // is what these face-to-face mixing fixtures assume.
+      config.CellTopPermeability = new float[2];
+      config.CellTopConductivity = new float[2];
+      config.CellBottomPermeability = new float[2];
+      config.CellBottomConductivity = new float[2];
+      config.CellTopRadiativeConductivity = new float[2];
+      config.CellBottomRadiativeConductivity = new float[2];
+      config.CellTopCapacity = new float[2];
+      config.CellBottomCapacity = new float[2];
+      config.CellRadiativeConductivity = new float[2];
       config.CellFlags = new byte[2] { 0x08, 0x08 }; // bit3 = isSimulated
+      // AtmosphereGridBuilder dereferences CellFaces unconditionally, so it cannot be left null.
+      // An empty list gets the fixture as far as running, but note it is NOT sufficient for flow:
+      // the builder's face-metric recompute re-derives FaceGasPermeability from the cells behind each
+      // region face and leaves it at 0, i.e. a sealed face. Populating CellFaces with a cell pair
+      // does not fix it either - the recompute reads the RegionFaceToCell* mapping, which is built
+      // from another source. These fixtures need that mapping wired up before any flow assertion can
+      // pass. See the port notes.
+      config.CellFaces = new System.Collections.Generic.List<FaceLink>();
       config.LinkOffsets = new int[0];
       config.LinkCounts = new int[0];
       config.LinkStartWorldIndices = new int[0];
@@ -552,4 +634,6 @@ namespace SolarWeb.Pneuma.Tests
       return manager;
     }
   }
+
+
 }

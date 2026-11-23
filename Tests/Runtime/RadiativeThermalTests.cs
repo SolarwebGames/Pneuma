@@ -30,6 +30,8 @@ namespace SolarWeb.Pneuma.Tests
         int sentinel = grid.SentinelRegionIndex;
         RadiatingFace(grid, regA, sentinel, emissivity: 1f, area: 4f);
 
+        TestSimulationHelper.PrimeRegionActivity(manager);
+
         var phys = grid.RegionPhysicsBuffer;
         phys.EnclosingThermalCapacity[regA] = 1e7f;
         phys.EnclosingTemperatureK[regA] = 400f;
@@ -58,9 +60,14 @@ namespace SolarWeb.Pneuma.Tests
         int sentinel = grid.SentinelRegionIndex;
         RadiatingFace(grid, regA, sentinel, emissivity: 1f, area: 4f);
 
+        TestSimulationHelper.PrimeRegionActivity(manager);
+
         var phys = grid.RegionPhysicsBuffer;
         phys.EnclosingThermalCapacity[regA] = 0f;
         phys.TemperatureK[regA] = 400f;
+        // The sim is built at 400 K, which puts the sentinel at 400 K as well - radiating against a
+        // sink at your own temperature is correctly zero. Space is the cold sink this test means.
+        phys.TemperatureK[sentinel] = 2.7f;
         grid.RegionGasComposition.PressureKpa[regA] = 0.01f;
 
         manager.RegionDiffusion.DoSolidThermalFlux(TimeStep).Complete();

@@ -153,6 +153,11 @@ namespace SolarWeb.Pneuma.Tests
 
         PressurizeRegion(grid, RegionA, totalUMoles: 4_000_000_000L);
         grid.RegionPhysicsBuffer.TemperatureK[RegionA] = 293.15f;
+        // PressurizeRegion derives pressure from P = nRT/V at the temperature in force when it runs,
+        // i.e. the 2.7 K the sim was built at. Without recomputing after warming the room to 293 K,
+        // pressureBefore is a stale 36 kPa while the first tick resyncs it to ~3900 kPa - so the
+        // "pressure falls" assertion saw a 100x rise and failed for a reason unrelated to cooling.
+        grid.RecalculateRegionPressure(RegionA);
 
         long molesBefore = SumRegionMoles(grid, RegionA);
         float tempBefore = grid.RegionPhysicsBuffer.TemperatureK[RegionA];
