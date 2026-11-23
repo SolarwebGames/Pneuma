@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -32,6 +32,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
 
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
@@ -107,9 +110,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       bool bIsSentinel = iB == SentinelRegionIndex;
 
       float capA = aIsSentinel ? 0f
-        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA);
+        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA, condensedCapacity: CondensedJK(iA));
       float capB = bIsSentinel ? 0f
-        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB);
+        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB, condensedCapacity: CondensedJK(iB));
 
       float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
       flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);

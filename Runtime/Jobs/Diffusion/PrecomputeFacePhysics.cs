@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -51,6 +51,15 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
         return;
       }
 
+      float permeability = FaceGasPermeability[fIdx];
+      if (permeability <= 0f && FaceActivePumpRate[fIdx] <= 0f)
+      {
+        FaceLimitedVel[fIdx] = 0f;
+        FaceMaxSafeAdvection[fIdx] = 0f;
+        FaceCombinedTFactor[fIdx] = 0f;
+        return;
+      }
+
       float pA = PressureKpa[iA];
       float pB = PressureKpa[iB];
 
@@ -71,12 +80,11 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
       // rawVel here represents "Bulk Flow Capacity" (Area * VelocityFactor), not Velocity (m/s)
       // because FaceGasPermeability scales with the number of cells (Area).
       // Multiply absDeltaP by 1000 to convert kPa → Pa so the sqrt gives a correct m/s-scale velocity.
-      float rawVel = math.sign(deltaP) * math.sqrt(absDeltaP * 1000f) * FaceGasPermeability[fIdx];
+      float rawVel = math.sign(deltaP) * math.sqrt(absDeltaP * 1000f) * permeability;
 
       // To clamp correctly, we must convert Flow -> Velocity -> Clamp -> Flow.
       // Use FaceGasPermeability (Effective Area) to get the velocity through the permeable part.
       // Using FaceSurfaceArea (Geometric Area) would underestimate velocity for small leaks, bypassing the speed limit.
-      float permeability = FaceGasPermeability[fIdx];
       float velocity = 0f;
 
       if (permeability > 1e-6f)

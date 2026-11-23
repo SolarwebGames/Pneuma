@@ -19,7 +19,7 @@ namespace SolarWeb.Pneuma.Simulation
 
     public JobHandle DoSync(JobHandle dependency = default)
     {
-      // Sync + precompute in one fused pass — totals/pressure/activity and all derived
+      // Sync + precompute in one fused pass â€” totals/pressure/activity and all derived
       // physics (SpeedOfSound, TFactor, MolarFractions, etc.) streamed together.
       var syncJob = new SyncAndPrecomputeRegions
       {
@@ -33,6 +33,11 @@ namespace SolarWeb.Pneuma.Simulation
         MolarHeatCapacityAtConstantVolume = manager.GasRegistry.GasData.MolarHeatCapacityCv,
         AmbientTemp = State.AmbientEnvironment.TemperatureK,
         IsBurning = State.RegionStates.IsBurning,
+        LiquidUMoles = State.LiquidComposition.uMoles,
+        SolidUMoles = State.SolidComposition.uMoles,
+        CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
+        LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
+        LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
         SentinelIndex = State.SentinelRegionIndex,
 
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
@@ -50,6 +55,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionInvVolConst = State.RegionPhysicsBuffer.InvVolConst,
         RegionTFactor = State.RegionPhysicsBuffer.TFactor,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
 
         GasCount = State.GasCount,
@@ -63,7 +69,7 @@ namespace SolarWeb.Pneuma.Simulation
       // are free and were reset when released, so re-syncing them every tick was pure waste.
       var liveHandle = syncJob.ScheduleBatch(State.LiveRegionEnd, SyncAndPrecomputeRegions.MaxBatch, dependency);
 
-      // The sentinel sits past the unused pool tail and must still be synced every tick —
+      // The sentinel sits past the unused pool tail and must still be synced every tick â€”
       // SyncSentinelPhysics relies on this job to derive its SpeedOfSound/TFactor/InvVolConst.
       // Chained rather than parallel so the two writers never overlap on the same arrays.
       var sentinelJob = syncJob;
@@ -91,17 +97,20 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionStates.ActiveIndices.Clear();
       State.RegionStates.ActiveCellIndices.Clear();
 
-      var activeListParallel = State.RegionStates.ActiveIndices.AsParallelWriter();
-      var activeCellListParallel = State.RegionStates.ActiveCellIndices.AsParallelWriter();
-
       var handle = new GatherActiveIndices
       {
         IsActive = State.RegionStates.IsActive,
         ActiveTicks = State.RegionStates.ActiveTicks,
+        LiveRegionEnd = State.LiveRegionEnd,
         DynamicRegionPoolStart = State.DynamicRegionPoolStart,
         SentinelIndex = State.SentinelRegionIndex,
-        ActiveList = activeListParallel,
-      }.Schedule(State.SentinelRegionIndex + 1, 64, dependency);
+        ActiveList = State.RegionStates.ActiveIndices,
+      }.Schedule(dependency);
+
+      if (manager.Metabolism.Batches.Count == 0)
+        return handle;
+
+      var activeCellListParallel = State.RegionStates.ActiveCellIndices.AsParallelWriter();
 
       var cellHandle = new GatherActiveCellIndices
       {

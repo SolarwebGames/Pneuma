@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -8,40 +8,29 @@ using SolarWeb.Pneuma.MathA;
 namespace SolarWeb.Pneuma.Jobs.Thermal
 {
   /// <summary>
-  /// Solid conduction across a face, from one region's structural shell to the next.
-  ///
-  /// A region's shell is its roof, floor and share of the walls around it. Heat crosses a wall by
-  /// conducting through the wall, so this is the path joining the rooms on either side of it, and a
-  /// room to the outdoors. The gas on each side reaches it only through its own surface film. Face
-  /// conductance is the series conductance of the solid a face crosses (k·A/t for each cell), with no
-  /// air in it.
-  ///
-  /// Toward the sentinel an outdoor surface film sits in series and vanishes with outdoor pressure,
-  /// so in vacuum a hull conducts only as far as its own skin and radiation
-  /// (<see cref="ComputeFaceRadiativeFlux"/>) carries the heat on. See
-  /// <see cref="ThermalMath.OutdoorBoundaryConductance"/>.
-  ///
-  /// Vessel faces (<see cref="ThermalMath.VesselFaceType"/>) couple a pipe or tank wall to the air of
-  /// the space it sits in. Their conductance is a surface film authored at one atmosphere and scaled
-  /// by that air's pressure.
-  ///
-  /// A region with no shell falls back to its gas node, so a face always has somewhere to put its
-  /// heat. ApplyEnclosingFaceThermalFlux and ApplyDynamicSolidThermalFlux make the same choice through
-  /// <see cref="ThermalMath.UsesShellNode"/>.
+  /// Solid conduction across a face, from one region's structural shell to the next, and
+  /// (when <see cref="FaceRadiativeFlux"/> is bound) thermal radiation P = ε·σ·A·(T_A⁴ − T_B⁴) in
+  /// the same pass so each face's endpoints are resolved once.
   /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ComputeEnclosingFaceThermalFlux : IJobParallelFor
   {
+    private const float StefanBoltzmann = 5.670374419e-8f;
+
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
     [ReadOnly] public NativeArray<float> RegionPressureKpa;
 
     [ReadOnly] public NativeArray<int> FaceRegionA, FaceRegionB;
     [ReadOnly] public NativeArray<float> FaceThermalConductivity;
+    [ReadOnly] public NativeArray<float> FaceRadiativeConductivity;
     [ReadOnly] public NativeArray<float> FaceSurfaceArea;
     [ReadOnly] public NativeArray<byte> FaceType;
 
@@ -49,57 +38,91 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     public int SentinelRegionIndex;
 
     [WriteOnly] public NativeArray<float> EnclosingFaceThermalFlux;
+    [WriteOnly] public NativeArray<float> FaceRadiativeFlux;
 
     public void Execute(int fIdx)
     {
       int iA = FaceRegionA[fIdx];
       int iB = FaceRegionB[fIdx];
-
-      float conductance = FaceThermalConductivity[fIdx];
+      bool computeRad = FaceRadiativeFlux.IsCreated;
 
       if (iA < 0 || iB < 0 || iA > SentinelRegionIndex || iB > SentinelRegionIndex
-          || (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
-          || conductance <= 0f)
+          || (iA == SentinelRegionIndex && iB == SentinelRegionIndex))
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
+        if (computeRad) FaceRadiativeFlux[fIdx] = 0f;
         return;
       }
 
+      float area = FaceSurfaceArea[fIdx];
+      float epsilon = computeRad ? FaceRadiativeConductivity[fIdx] : 0f;
+      bool radActive = computeRad && epsilon > 0f && area > 0f;
+
+      float conductance = FaceThermalConductivity[fIdx];
       byte faceType = FaceType[fIdx];
       bool vessel = faceType == ThermalMath.VesselFaceType;
       bool aIsSentinel = iA == SentinelRegionIndex;
       bool bIsSentinel = iB == SentinelRegionIndex;
 
-      if (vessel)
+      if (conductance > 0f)
       {
-        // RegionB is the air around the vessel — a room, or the outdoors — and its film carries the face.
-        conductance *= ThermalMath.FilmPressureFactor(RegionPressureKpa[iB]);
-      }
-      else if (aIsSentinel || bIsSentinel)
-      {
-        conductance = ThermalMath.OutdoorBoundaryConductance(
-            conductance, FaceSurfaceArea[fIdx], RegionPressureKpa[SentinelRegionIndex], faceType);
+        if (vessel)
+          conductance *= ThermalMath.FilmPressureFactor(RegionPressureKpa[iB]);
+        else if (aIsSentinel || bIsSentinel)
+          conductance = ThermalMath.OutdoorBoundaryConductance(
+              conductance, area, RegionPressureKpa[SentinelRegionIndex], faceType);
       }
 
-      if (conductance <= 0f)
+      bool solidActive = conductance > 0f;
+      if (!solidActive && !radActive)
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
+        if (computeRad) FaceRadiativeFlux[fIdx] = 0f;
         return;
       }
 
       ResolveNode(iA, false, out float tA, out float capA);
-      ResolveNode(iB, vessel, out float tB, out float capB);
+      ResolveNode(iB, vessel && solidActive, out float tB, out float capB);
 
-      float dT = tA - tB;
-      if (math.abs(dT) < ThermalMath.ThermalDeadbandK)
+      if (solidActive)
+      {
+        float dT = tA - tB;
+        if (math.abs(dT) < ThermalMath.ThermalDeadbandK)
+        {
+          EnclosingFaceThermalFlux[fIdx] = 0f;
+        }
+        else
+        {
+          float flux = conductance * dT * TimeStep;
+          float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(dT, capA, capB, aIsSentinel, bIsSentinel);
+          EnclosingFaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
+        }
+      }
+      else
       {
         EnclosingFaceThermalFlux[fIdx] = 0f;
-        return;
       }
 
-      float flux = conductance * dT * TimeStep;
-      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(dT, capA, capB, aIsSentinel, bIsSentinel);
-      EnclosingFaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
+      if (computeRad)
+      {
+        if (!radActive)
+        {
+          FaceRadiativeFlux[fIdx] = 0f;
+        }
+        else
+        {
+          float radTB = tB;
+          float radCapB = capB;
+          if (vessel && solidActive)
+            ResolveNode(iB, false, out radTB, out radCapB);
+
+          float tA4 = tA * tA * tA * tA;
+          float tB4 = radTB * radTB * radTB * radTB;
+          float radFlux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep;
+          float maxRadFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - radTB, capA, radCapB, aIsSentinel, bIsSentinel);
+          FaceRadiativeFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(radFlux, maxRadFlux);
+        }
+      }
     }
 
     /// <summary>Temperature and capacity of the node carrying a region's side of this face.</summary>
@@ -121,7 +144,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       temperatureK = TemperatureK[region];
       capacity = ThermalMath.GetRegionThermalCapacity(
-          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK);
+          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK, condensedCapacity: CondensedJK(region));
     }
   }
 }

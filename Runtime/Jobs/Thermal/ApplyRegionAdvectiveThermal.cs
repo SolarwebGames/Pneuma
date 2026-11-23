@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -27,10 +27,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<int> RegionFaceIndices;
     [ReadOnly] public NativeArray<int> FaceRegionA;
     [ReadOnly] public NativeArray<int> FaceRegionB;
-    [ReadOnly] public NativeArray<float> FaceGasFlux;            // layout: g * FaceStride + fIdx
-    [ReadOnly] public NativeArray<float> GasMolarHeatCapacityCp;
+    [ReadOnly] public NativeArray<float> FaceTotalGasFlux;
+    [ReadOnly] public NativeArray<float> FaceTotalHeatCapFlux;
+
     [ReadOnly] public NativeArray<float> TemperatureKSnapshot;   // PreviousTemperatureK — pre-tick
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> RegionVolumes;
@@ -88,13 +92,13 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       {
         int fIdx = RegionFaceIndices[offset + i];
 
-        float totalHeatCapFlux = 0f;
-        float totalUMolFlux = 0f;
-        for (int g = 0; g < GasCount; g++)
+        float totalHeatCapFlux = FaceTotalHeatCapFlux[fIdx];
+        float totalUMolFlux = FaceTotalGasFlux[fIdx];
+
         {
-          float flux = FaceGasFlux[g * FaceStride + fIdx];
-          totalHeatCapFlux += flux * GasMolarHeatCapacityCp[g];
-          totalUMolFlux += flux;
+
+
+
         }
 
         // inflowFlux > 0 means gas is flowing INTO simIdx.
@@ -139,7 +143,10 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       if (PumpWorkJoules.IsCreated) PumpWorkJoules[simIdx] = pumpJoules;
 
       float temp = TemperatureK[simIdx];
-      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules, arrivingUMoles);
+      // Divided by the capacity of the gas left after the step, which is what makes the balance
+      // exact. See CalculateFlowWorkJoules.
+      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules,
+          arrivingUMoles - departingUMoles, condensedCapacity: CondensedJK(simIdx));
       TemperatureK[simIdx] = temp;
     }
   }

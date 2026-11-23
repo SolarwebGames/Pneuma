@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -29,6 +29,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
@@ -90,7 +93,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       temperatureK = TemperatureK[region];
       capacity = ThermalMath.GetRegionThermalCapacity(
-          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK);
+          (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], temperatureK, condensedCapacity: CondensedJK(region));
     }
   }
 }

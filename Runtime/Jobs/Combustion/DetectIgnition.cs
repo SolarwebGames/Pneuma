@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -23,8 +23,9 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
     public int RegionStride;
     public float MinOxidizingPotency;
     public float MinCombustionPressureKpa;
+    public float MinAutoIgnitionTemperature;
 
-    [WriteOnly] public NativeList<int>.ParallelWriter IgnitionEvents;
+    [WriteOnly] public ParallelWriter<int> IgnitionEvents;
 
     public void Execute(int index)
     {
@@ -39,6 +40,7 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
       if (totalUMoles <= 1000) return;
 
       if (PressureKpa[rIdx] < MinCombustionPressureKpa) return;
+      if (MinAutoIgnitionTemperature > 0f && TemperatureK[rIdx] < MinAutoIgnitionTemperature) return;
 
       double invTotal = 1.0 / (double)totalUMoles;
 

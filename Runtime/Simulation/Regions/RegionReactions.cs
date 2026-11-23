@@ -41,6 +41,7 @@ namespace SolarWeb.Pneuma.Simulation
         ElementOxideStoichiometry = manager.GasRegistry.GasData.ElementOxideStoichiometry,
 
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         PressureKpa = State.RegionGasComposition.PressureKpa,
 
         GasCount = State.GasCount,
@@ -50,12 +51,13 @@ namespace SolarWeb.Pneuma.Simulation
         MinCombustionPressureKpa = 5.0f,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 1, dependency);
+      var handle = job.Schedule(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
     public JobHandle DoPhaseTransitions(float timeStep, JobHandle dependency = default)
     {
+      if (manager.GasRegistry.GasData.AntoineGasCount == 0) return dependency;
       var job = new ComputePhaseTransitions
       {
         ActiveRegionIndices = State.RegionStates.ActiveIndices.AsDeferredJobArray(),
@@ -65,7 +67,12 @@ namespace SolarWeb.Pneuma.Simulation
         AntoineA = manager.GasRegistry.GasData.AntoineA,
         AntoineB = manager.GasRegistry.GasData.AntoineB,
         AntoineC = manager.GasRegistry.GasData.AntoineC,
+        MolarHeatCapacityCv = manager.GasRegistry.GasData.MolarHeatCapacityCv,
+        CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
+        AntoineGasIndices = manager.GasRegistry.GasData.AntoineGasIndices,
+        AntoineGasCount = manager.GasRegistry.GasData.AntoineGasCount,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         GasUMoles = State.RegionGasComposition.uMoles,
         LiquidUMoles = State.LiquidComposition.uMoles,
@@ -77,7 +84,7 @@ namespace SolarWeb.Pneuma.Simulation
         CondensationRate = 2.0f,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 8, dependency);
+      var handle = job.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -88,6 +95,13 @@ namespace SolarWeb.Pneuma.Simulation
         ActiveRegionIndices = State.RegionStates.ActiveIndices.AsDeferredJobArray(),
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         MeltingPointK = manager.GasRegistry.GasData.MeltingPoint_K,
+        EnthalpyOfFusion = manager.GasRegistry.GasData.EnthalpyOfFusion,
+        TotalUMoles = State.RegionGasComposition.TotalUMoles,
+        RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+        MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
+        Solubility = manager.GasRegistry.GasData.Solubility,
+        MolarMass = manager.GasRegistry.GasData.MolarMass,
         LiquidUMoles = State.LiquidComposition.uMoles,
         SolidUMoles = State.SolidComposition.uMoles,
         GasCount = State.GasCount,
@@ -96,9 +110,11 @@ namespace SolarWeb.Pneuma.Simulation
         TimeStep = timeStep,
         FreezingRate = 1.0f,
         MeltingRate = 1.0f,
+        DissolutionRate = 1.0f,
+        SkipSoluteScan = !manager.GasRegistry.GasData.HasSolutes,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 8, dependency);
+      var handle = job.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -122,6 +138,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStride = State.RegionStride,
         MinOxidizingPotency = 0.1f, // Equivalent to 10% O2
         MinCombustionPressureKpa = 5.0f,
+        MinAutoIgnitionTemperature = manager.GasRegistry.GasData.MinAutoIgnitionTemperature,
         IgnitionEvents = State.Events.IgnitionEvents.AsParallelWriter()
       }.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
 

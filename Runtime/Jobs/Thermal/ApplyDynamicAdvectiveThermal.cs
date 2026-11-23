@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -30,10 +30,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
   {
     [ReadOnly] public NativeArray<int>   FaceRegionA;
     [ReadOnly] public NativeArray<int>   FaceRegionB;
-    [ReadOnly] public NativeArray<float> FaceGasFlux;            // layout: g * FaceCount + fIdx
-    [ReadOnly] public NativeArray<float> GasMolarHeatCapacityCp;
+    [ReadOnly] public NativeArray<float> FaceTotalGasFlux;
+    [ReadOnly] public NativeArray<float> FaceTotalHeatCapFlux;
+
     [ReadOnly] public NativeArray<float> TemperatureKSnapshot;   // PreviousTemperatureK — pre-tick
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long>  TotalUMoles;
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> RegionVolumes;
@@ -82,13 +86,13 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         if (iA == SentinelRegionIndex && iB == SentinelRegionIndex) continue;
 
-        float totalHeatCapFlux = 0f;
-        float totalUMolFlux = 0f;
-        for (int g = 0; g < GasCount; g++)
+        float totalHeatCapFlux = FaceTotalHeatCapFlux[fIdx];
+        float totalUMolFlux = FaceTotalGasFlux[fIdx];
+
         {
-          float flux = FaceGasFlux[g * FaceCount + fIdx];
-          totalHeatCapFlux += flux * GasMolarHeatCapacityCp[g];
-          totalUMolFlux += flux;
+
+
+
         }
 
         // Accumulate the mass balance before any early-out below. Faces venting to the sentinel
@@ -128,7 +132,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
                     pDest, pSrc, tSrc, inflowUMoles, pumpRate, TimeStep, FaceMaxPumpPressureKpa[fIdx]);
 
                 float temp = TemperatureK[dest];
-                ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[dest], RegionVolumes[dest], MixtureMolarCp[dest], pumpWorkJ, inflowUMoles);
+                ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[dest], RegionVolumes[dest], MixtureMolarCp[dest], pumpWorkJ, inflowUMoles, condensedCapacity: CondensedJK(dest));
                 TemperatureK[dest] = temp;
             }
         }
@@ -154,7 +158,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         if (advJoules != 0f)
         {
           float temp = TemperatureK[receiving];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[receiving], RegionVolumes[receiving], MixtureMolarCp[receiving], advJoules, movedUMoles);
+          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[receiving], RegionVolumes[receiving], MixtureMolarCp[receiving], advJoules, movedUMoles, condensedCapacity: CondensedJK(receiving));
           TemperatureK[receiving] = temp;
         }
 
@@ -179,9 +183,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         if (workJoules != 0f)
         {
           float tempSrc = TemperatureK[reg];
-          // arriving matches the static job: divide by the capacity of the gas that ends up here,
-          // not the pre-tick snapshot.
-          ThermalMath.ApplyHeat(ref tempSrc, (float)TotalUMoles[reg], RegionVolumes[reg], MixtureMolarCp[reg], workJoules, arriving);
+          // As in the static job: divide by the capacity of the gas left after the step.
+          ThermalMath.ApplyHeat(ref tempSrc, (float)TotalUMoles[reg], RegionVolumes[reg], MixtureMolarCp[reg], workJoules,
+              netInflow, condensedCapacity: CondensedJK(reg));
           TemperatureK[reg] = tempSrc;
         }
 
