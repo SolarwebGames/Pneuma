@@ -1,0 +1,74 @@
+<Project>
+
+  <!--
+    Copies Pneuma's built assembly into Kalyphos's mod Assemblies folder after every build.
+
+    Kalyphos already ProjectReferences Pneuma, so *building Kalyphos* has always put a current
+    SolarWeb.Pneuma.dll next to Kalyphos.dll. What this adds is the other direction: building Pneuma
+    on its own now refreshes what the game will load, instead of leaving a stale copy behind.
+
+    Where it copies to mirrors Kalyphos.csproj's own rule, so a given configuration puts both
+    assemblies in the same place:
+
+      Debug   -> $(RimWorldDir)Mods\Kalyphos\<ver>\Assemblies\   (straight into the game)
+      Release -> ..\Kalyphos\Mod\<ver>\Assemblies\               (the repo's mod staging tree)
+
+    Override any of it from the command line, e.g.
+      -p:PneumaDeployToKalyphos=false          skip the copy entirely
+      -p:KalyphosAssembliesDir=<path>          copy somewhere else
+  -->
+
+  <PropertyGroup>
+    <PneumaDeployToKalyphos Condition=" '$(PneumaDeployToKalyphos)' == '' ">true</PneumaDeployToKalyphos>
+
+    <KalyphosProjectDir Condition=" '$(KalyphosProjectDir)' == '' ">$(MSBuildThisFileDirectory)..\Kalyphos\</KalyphosProjectDir>
+
+    <!--
+      Must track Kalyphos.csproj's RimWorldVersion. Duplicated rather than read out of that project
+      because Pneuma is a submodule with its own remote and has to build without Kalyphos present.
+    -->
+    <KalyphosModVersion Condition=" '$(KalyphosModVersion)' == '' ">1.7</KalyphosModVersion>
+
+    <KalyphosAssembliesDir Condition=" '$(KalyphosAssembliesDir)' == '' And '$(Configuration)' == 'Debug' ">$(RimWorldDir)Mods\Kalyphos\$(KalyphosModVersion)\Assemblies\</KalyphosAssembliesDir>
+    <KalyphosAssembliesDir Condition=" '$(KalyphosAssembliesDir)' == '' ">$(KalyphosProjectDir)Mod\$(KalyphosModVersion)\Assemblies\</KalyphosAssembliesDir>
+
+    <!-- Collapse the ..\ so the build message reads as a real path. -->
+    <KalyphosAssembliesDir>$([System.IO.Path]::GetFullPath('$(KalyphosAssembliesDir)'))</KalyphosAssembliesDir>
+  </PropertyGroup>
+
+  <!--
+    Gated on Kalyphos.csproj existing so a standalone Pneuma checkout (it is a submodule with its own
+    remote) builds without inventing a ..\Kalyphos\ tree. The Debug destination needs no separate
+    guard: UnityCompat.targets already fails the build if RimWorldDir does not hold UnityStubs.dll,
+    so any build that reaches here has a real game install.
+  -->
+  <Target Name="DeployPneumaToKalyphos"
+          AfterTargets="Build"
+          Condition=" '$(PneumaDeployToKalyphos)' == 'true' And Exists('$(KalyphosProjectDir)Kalyphos.csproj') ">
+
+    <!--
+      Declared inside the target so the Exists checks see the just-built output. Only the assembly and
+      its symbols: a mod folder has no use for deps.json, and RimWorld would load any stray DLL here
+      as a mod assembly. DebugType is currently `embedded`, so the pdb item normally matches nothing -
+      it is here so symbols follow if that ever changes.
+    -->
+    <ItemGroup>
+      <PneumaDeployFiles Include="$(TargetPath)" />
+      <PneumaDeployFiles Include="$(TargetDir)$(TargetName).pdb" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+    </ItemGroup>
+
+    <!--
+      Retries because RimWorld holds the assembly open while it is running, which is exactly when
+      someone is most likely to rebuild. If it still fails the build fails rather than reporting a
+      deploy that did not happen.
+    -->
+    <Copy SourceFiles="@(PneumaDeployFiles)"
+          DestinationFolder="$(KalyphosAssembliesDir)"
+          SkipUnchangedFiles="true"
+          Retries="3"
+          RetryDelayMilliseconds="500" />
+
+    <Message Importance="high" Text="Pneuma -> $(KalyphosAssembliesDir)" />
+  </Target>
+
+</Project>

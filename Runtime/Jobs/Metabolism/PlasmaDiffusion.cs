@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -61,9 +61,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         float relFactor = GlobinGasLungReleaseFactors[bi];
         float partFrac = partition / (1.0f + partition);
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           float sol = EntitySolubilityScale[entityBase + lane];
@@ -105,9 +102,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         long globinCap = GlobinCapacities[globinIdx];
         float invGlobinCap = InvGlobinCapacities[globinIdx];
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           if (entityBase + lane >= Count) continue;
@@ -172,9 +166,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         float relFactor = FreeGasReleaseFactors[fi];
         float partFrac = partition / (1.0f + partition);
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           float sol = EntitySolubilityScale[entityBase + lane];

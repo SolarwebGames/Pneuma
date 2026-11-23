@@ -320,7 +320,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 
 				var phaseChangeHandle = phaseChangeJob.Schedule(dependency);
 
-				lastVFXJob = JobHandle.CombineDependencies(stressHandle, thermalHandle, ambientHandle);
+				lastVFXJob = JobHandles.Combine(stressHandle, thermalHandle, ambientHandle);
 				lastVFXJob = JobHandle.CombineDependencies(lastVFXJob, phaseChangeHandle);
 
 				combined = JobHandle.CombineDependencies(combined, lastVFXJob);

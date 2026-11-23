@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -40,9 +40,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         int globinBase = globinBlockBase + (rx.TargetGlobinId * BlockSize);
         long demand = (long)(rx.TargetMetabolicRatePerSecond * TimeStep);
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           if (entityBase + lane >= Count) continue;
@@ -54,9 +51,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
           long maxConsumeBySpace = rx.OutputId >= 0 ? (long)(space * 100000.0 / math.max(1, rx.EfficiencyBP)) : long.MaxValue;
           long effectiveDemand = math.min(demand, maxConsumeBySpace);
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-          Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
           bool valid = (globin.OccupantGasId == rx.InputId) & (globin.OccupiedUMol > 0);
           long consumed = valid ? math.min(globin.OccupiedUMol, effectiveDemand) : 0L;
 
@@ -82,9 +76,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         int inputBase = blockBase + (rx.InputId * BlockSize);
         long demand = (long)(rx.TargetMetabolicRatePerSecond * TimeStep);
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           if (entityBase + lane >= Count) continue;

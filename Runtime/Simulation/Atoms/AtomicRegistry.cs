@@ -10,6 +10,7 @@ namespace SolarWeb.Pneuma.Atoms
 
     public bool IsInitialized { get; private set; }
     public int TotalAtomCount { get; private set; }
+    public IReadOnlyCollection<AtomDefinition> AllDefinitions => definitions.Values;
 
     public void Initialize(IEnumerable<AtomDefinition> atoms)
     {

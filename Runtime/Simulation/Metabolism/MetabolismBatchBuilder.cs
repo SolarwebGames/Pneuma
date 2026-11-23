@@ -10,7 +10,7 @@ namespace SolarWeb.Pneuma.Metabolism
     public static void InitializeBatch(MetabolismBatch batch, GasMetabolism template, GasRegistry gasRegistry, AtomicRegistry atomicRegistry)
     {
       batch.GlobinCount = template.GlobinLevels.Count;
-      batch.GlobinSpecs = new NativeArray<StorageGlobinCriteria>(batch.GlobinCount, Allocator.Persistent);
+      batch.GlobinSpecs = new StorageGlobinCriteria[batch.GlobinCount];
       batch.GlobinMaxCollisionDiameters = new NativeArray<float>(batch.GlobinCount, Allocator.Persistent);
       batch.GlobinMinElectronegativities = new NativeArray<float>(batch.GlobinCount, Allocator.Persistent);
       batch.GlobinMetalHardnesses = new NativeArray<float>(batch.GlobinCount, Allocator.Persistent);

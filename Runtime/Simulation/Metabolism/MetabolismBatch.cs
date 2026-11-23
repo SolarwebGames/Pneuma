@@ -43,7 +43,21 @@ namespace SolarWeb.Pneuma.Metabolism
     public NativeArray<float> BohrShifts;
 
     // --- Globin specs and gas-to-globin mapping ---
-    public NativeArray<StorageGlobinCriteria> GlobinSpecs;
+    /// <summary>
+    /// The globin templates as loaded, kept for the serializer and for deriving the flattened
+    /// arrays below.
+    ///
+    /// Managed, not a NativeArray. StorageGlobinCriteria carries Name and MetalSymbol as strings
+    /// because it is deserialized straight out of XML (see GlobinLevels in Human.xml), which makes it
+    /// a reference-containing type and therefore illegal in a native collection - RimWorld 1.7
+    /// enforces that with RuntimeHelpers.IsReferenceOrContainsReferences and threw
+    /// NotSupportedException on allocation. Old Unity only checked this in builds with collections
+    /// checks enabled, so it silently stored object references into unmanaged memory instead.
+    ///
+    /// Nothing is lost by it being managed: no job touches this array, and every numeric field jobs
+    /// do need is already flattened into the dedicated native arrays below.
+    /// </summary>
+    public StorageGlobinCriteria[] GlobinSpecs = System.Array.Empty<StorageGlobinCriteria>();
     public NativeArray<float> GlobinMaxCollisionDiameters;
     public NativeArray<float> GlobinMinElectronegativities;
     public NativeArray<float> GlobinMetalHardnesses;
@@ -293,7 +307,6 @@ namespace SolarWeb.Pneuma.Metabolism
 
     public void Dispose()
     {
-      if (GlobinSpecs.IsCreated) GlobinSpecs.Dispose();
       TotalFreePlasma.SafeDispose(); AllostericSums.SafeDispose(); BohrShifts.SafeDispose();
       GlobinMaxCollisionDiameters.SafeDispose(); GlobinMinElectronegativities.SafeDispose();
       GlobinMetalHardnesses.SafeDispose(); GlobinCapacities.SafeDispose(); InvGlobinCapacities.SafeDispose();

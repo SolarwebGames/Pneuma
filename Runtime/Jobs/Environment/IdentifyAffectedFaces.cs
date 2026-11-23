@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -18,7 +18,7 @@ namespace SolarWeb.Pneuma.Jobs.Environment
     [ReadOnly] public NativeArray<int> RegionFaceIndices;
 
     [NativeDisableParallelForRestriction] public NativeArray<byte> IsFaceDirty;
-    public NativeList<int>.ParallelWriter DirtyFaces;
+    public ParallelWriter<int> DirtyFaces;
 
     public void Execute(int idx)
     {

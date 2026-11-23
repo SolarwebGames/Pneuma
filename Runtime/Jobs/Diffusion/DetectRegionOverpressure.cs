@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -12,7 +12,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> MaxPressureKpa;
 
-    [WriteOnly] public NativeList<OverpressureEvent>.ParallelWriter OverpressureEvents;
+    [WriteOnly] public ParallelWriter<OverpressureEvent> OverpressureEvents;
 
     public void Execute(int rIdx)
     {

@@ -1,0 +1,36 @@
+<Project>
+
+  <!--
+    Shared settings for all Pneuma projects.
+
+    RimWorld 1.7 dropped Unity: the game now runs on CoreCLR (net10.0) with the Brutal engine and
+    a Waylith CLR. Unity API compatibility is provided by UnityStubs.dll, which the runtime binds
+    every "Unity.*" assembly reference to (see WaylithClr.AssemblyNameRedirects in
+    RimWorld.runtimeconfig.json). So Pneuma keeps its Unity.Collections / Unity.Mathematics source
+    unchanged and simply compiles against UnityStubs instead of the old Unity assemblies.
+  -->
+  <PropertyGroup>
+    <RimWorldDir Condition=" '$(RimWorldDir)' == '' ">D:\Steam\steamapps\common\RimWorld\</RimWorldDir>
+
+    <!--
+      Per-project obj/ and bin/. Pneuma used to be three csprojs in this one directory sharing a
+      single obj/, which clobbered project.assets.json between them - latent while their
+      PackageReferences were identical, and immediately broken by adding a project with a different
+      package set. The three are now one project, but keeping these explicit means dropping another
+      csproj in beside it cannot resurrect the problem.
+    -->
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition=" '$(BaseOutputPath)' == '' ">$(MSBuildProjectDirectory)\bin\$(MSBuildProjectName)\</BaseOutputPath>
+  </PropertyGroup>
+
+  <!--
+    Pneuma and its test project compile different source folders but need the same global usings, so
+    link the single copy in rather than keeping one per project. Guarded because
+    Directory.Build.props is also imported by projects that set EnableDefaultCompileItems=false and
+    glob their own sources.
+  -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' != ''">
+    <Compile Include="$(MSBuildThisFileDirectory)GlobalUsings.cs" Link="GlobalUsings.cs" />
+  </ItemGroup>
+
+</Project>

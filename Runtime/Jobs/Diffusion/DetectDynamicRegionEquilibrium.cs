@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -45,7 +45,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public float TemperatureTolerance;
     public float CompositionTolerance;
 
-    public NativeList<int>.ParallelWriter MergeQueue;
+    public ParallelWriter<int> MergeQueue;
 
     public void Execute()
     {

@@ -1,5 +1,5 @@
 using SolarWeb.Pneuma.Logging;
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -32,7 +32,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
     [ReadOnly] public NativeArray<int> SimToWorldIndex;
 
-    public NativeList<int>.ParallelWriter PendingSplitWorldIndices;
+    public ParallelWriter<int> PendingSplitWorldIndices;
 
     public int GasCount;
     public int FaceStride;

@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -97,9 +97,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       for (int g = 0; g < GasCount; g++)
       {
         int gasBase = blockBase + g * BlockSize;
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
           totalLungMoles[lane] += InternalStorage[gasBase + lane];
       }
@@ -117,9 +114,6 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       {
         int gasBase = blockBase + g * BlockSize;
 
-#if DEBUG && UNITY_BURST_EXPERIMENTAL_LOOP_INTRINSICS
-        Unity.Burst.CompilerServices.Loop.ExpectVectorized();
-#endif
         for (int lane = 0; lane < BlockSize; lane++)
         {
           int e = entityBase + lane;

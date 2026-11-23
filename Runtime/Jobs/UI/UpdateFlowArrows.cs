@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -164,7 +164,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
         }
       }
 
-      if (pairCount > 0 && math.lengthsq(direction.xz) > 0.001f)
+      if (pairCount > 0 && math.lengthsq(new float2(direction.x, direction.z)) > 0.001f)
       {
         float3 normDir = math.normalize(new float3(direction.x, 0, direction.z));
         if (netFlux < 0) normDir = -normDir;

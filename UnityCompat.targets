@@ -1,0 +1,31 @@
+<Project>
+
+  <!--
+    References to the game's Unity compatibility layer and job runtime.
+
+    These must NOT be copied into the mod's Assemblies folder: RimWorld has already loaded them, and
+    shipping a second copy risks binding against a stale one after a game update. The test project
+    is the exception - it runs in a plain dotnet test host with no game around it, so it sets
+    PneumaCopyUnityCompat=true to get them next to the test assembly.
+  -->
+  <PropertyGroup>
+    <PneumaCopyUnityCompat Condition=" '$(PneumaCopyUnityCompat)' == '' ">false</PneumaCopyUnityCompat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="UnityStubs">
+      <HintPath>$(RimWorldDir)UnityStubs.dll</HintPath>
+      <Private>$(PneumaCopyUnityCompat)</Private>
+    </Reference>
+    <Reference Include="Waylith">
+      <HintPath>$(RimWorldDir)Waylith.dll</HintPath>
+      <Private>$(PneumaCopyUnityCompat)</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="VerifyRimWorldDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(RimWorldDir)UnityStubs.dll')"
+           Text="UnityStubs.dll not found under RimWorldDir '$(RimWorldDir)'. Set -p:RimWorldDir=&lt;game install path, trailing slash&gt;." />
+  </Target>
+
+</Project>

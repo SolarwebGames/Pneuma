@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -28,7 +28,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public float BloomPressureRatio;
     public float BloomAbsoluteKpa;
 
-    public NativeList<int>.ParallelWriter SplitQueue;
+    public ParallelWriter<int> SplitQueue;
 
     public void Execute(int i)
     {

@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 
@@ -12,7 +12,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
     public int SentinelRegionIndex;
 
-    public NativeList<int>.ParallelWriter ActiveCellList;
+    public ParallelWriter<int> ActiveCellList;
 
     public void Execute(int simIdx)
     {

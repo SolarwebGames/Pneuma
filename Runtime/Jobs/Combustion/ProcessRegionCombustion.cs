@@ -1,4 +1,4 @@
-using Unity.Burst;
+using SolarWeb.Pneuma.Compiler;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -35,6 +35,8 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 		[ReadOnly] public NativeArray<float> ElementOxideStoichiometry;
 
 		[ReadOnly] public NativeArray<float> MixtureMolarCp;
+		/// <summary>Per region, heat capacity (J/K) of held liquid and solid, at the gas node's temperature.</summary>
+		[ReadOnly] public NativeArray<float> CondensedHeatCapacity;
 		[ReadOnly] public NativeArray<float> PressureKpa;
 
 		public int GasCount;
@@ -162,7 +164,9 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 					// that helper adds a vacuum/structural floor, and a fire has no business being
 					// damped by the walls it has not reached yet. Cv = Cp - R is exact for every gas
 					// in the registry — see GetRegionThermalCapacity.
-					float airCapacity = math.max(1f, MixtureMolarCp[rIdx] - 8.314f) * (float)(totalUMol * 1e-6);
+					// Liquid and solid in the region sit at the gas node's temperature, so they share the heat.
+					float airCapacity = math.max(1f, MixtureMolarCp[rIdx] - 8.314f) * (float)(totalUMol * 1e-6)
+					                  + (CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[rIdx] : 0f);
 					float capacity = airCapacity * AtmosphereCalc.GetTemperatureCapacityFactor(TemperatureK[rIdx]);
 
 					if (capacity > 1e-6f)
