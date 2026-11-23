@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <OutputType>Library</OutputType>
+    <RootNamespace>SolarWeb.Pneuma.Tests</RootNamespace>
+    <AssemblyName>SolarWeb.Pneuma.Tests</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>embedded</DebugType>
+    <IsPackable>false</IsPackable>
+    <!-- No game runtime around the test host, so the compat assemblies must be copied local. -->
+    <PneumaCopyUnityCompat>true</PneumaCopyUnityCompat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      AdditionalProperties, not a plain property: properties set here do not flow into a referenced
+      project's build. Without it a test run deploys into the game's mod folder as a side effect,
+      and fails on a file lock if RimWorld happens to be open - an unrelated reason for tests to
+      go red.
+    -->
+    <ProjectReference Include="..\..\src\Pneuma\Pneuma.csproj">
+      <AdditionalProperties>PneumaDeployToKalyphos=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <Import Project="..\..\UnityCompat.targets" />
+
+</Project>

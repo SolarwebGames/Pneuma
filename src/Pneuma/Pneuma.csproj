@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    One assembly for all of Pneuma.
+
+    This used to be three projects - Shared, Jobs and Simulation - because Burst AOT needed the job
+    structs in their own compilation unit to emit native code for, and the Unity package layout
+    mirrored that with one asmdef per folder. RimWorld 1.7 dropped Unity and Burst with it, so the
+    split bought nothing: the three assemblies always shipped together, always version-locked, and
+    the boundary only showed up as friction (see SentinelCellVolume in ComputeRegionGasDiffusion for
+    a field that exists because a job could not name a type in Simulation).
+
+    The Shared -> Jobs -> Simulation layering is still real and worth keeping, it just does not
+    need an assembly boundary to enforce it.
+  -->
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <OutputType>Library</OutputType>
+    <RootNamespace>SolarWeb.Pneuma</RootNamespace>
+    <AssemblyName>SolarWeb.Pneuma</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <Import Project="..\..\UnityCompat.targets" />
+  <Import Project="..\..\DeployToKalyphos.targets" />
+
+</Project>
