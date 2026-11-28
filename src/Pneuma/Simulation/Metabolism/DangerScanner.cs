@@ -1,5 +1,6 @@
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Metabolism;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Simulation
@@ -49,7 +50,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,
         UpdateBiological = updateBiological
-      }.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
+      }.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
 
       // Map region-level danger results to cell-level buffers for UI and pathfinding
       var syncHandle = new SyncRegionDangerToCells
@@ -66,7 +67,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,
         SentinelCellIndex = State.SentinelCellIndex
-      }.Schedule(State.RegionStates.ActiveCellIndices, 32, handle);
+      }.ScheduleOrRun(State.RegionStates.ActiveCellIndices, 64, handle);
 
       return AtmosphereManager.CompleteIfNeeded(syncHandle);
     }

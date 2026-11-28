@@ -1,9 +1,28 @@
 using System;
 using System.Runtime.CompilerServices;
+using Unity.Collections;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Scheduling
 {
+  /// <summary>
+  /// Shared scheduling mode flag synced from <c>AtmosphereManager.SequentialMode</c> at the start
+  /// of each tick. When true, <see cref="JobParallelForBatchExtensions"/>' <c>ScheduleOrRun*</c>
+  /// helpers execute directly on the calling thread instead of dispatching through
+  /// <c>WaylithJobRuntime</c>, eliminating runner rental, lock, and thread-wakeup overhead.
+  /// </summary>
+  public static class JobScheduling
+  {
+    public static bool SequentialMode = true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int ComputeAdaptiveBatchSize(int itemCount, int minBatchSize)
+    {
+      int targetChunks = Environment.ProcessorCount * 2;
+      int adaptive = (itemCount + targetChunks - 1) / targetChunks;
+      return Math.Max(minBatchSize, adaptive);
+    }
+  }
   /// <summary>
   /// A job executed over contiguous ranges rather than single indices.
   ///
@@ -72,6 +91,80 @@ namespace SolarWeb.Pneuma.Scheduling
         TotalLength = arrayLength,
         BatchSize = indicesPerJobCount
       }.Schedule(batchCount, 1, dependsOn);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void RunBatch<T>(this T job, int arrayLength, int indicesPerJobCount)
+        where T : struct, IJobParallelForBatch
+    {
+      if (arrayLength <= 0) return;
+      if (indicesPerJobCount <= 0)
+        throw new ArgumentOutOfRangeException(nameof(indicesPerJobCount), indicesPerJobCount,
+            "Batch size must be positive; it sizes the job's stack scratch.");
+
+      for (int start = 0; start < arrayLength; start += indicesPerJobCount)
+      {
+        int count = Math.Min(indicesPerJobCount, arrayLength - start);
+        job.Execute(start, count);
+      }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static JobHandle ScheduleOrRunBatch<T>(this T job, int arrayLength, int indicesPerJobCount,
+                                                  JobHandle dependsOn = default)
+        where T : struct, IJobParallelForBatch
+    {
+      if (JobScheduling.SequentialMode)
+      {
+        dependsOn.Complete();
+        job.RunBatch(arrayLength, indicesPerJobCount);
+        return default;
+      }
+      return job.ScheduleBatch(arrayLength, indicesPerJobCount, dependsOn);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static JobHandle ScheduleOrRun<T>(this T job, JobHandle dependsOn = default)
+        where T : struct, IJob
+    {
+      if (JobScheduling.SequentialMode)
+      {
+        dependsOn.Complete();
+        job.Run();
+        return default;
+      }
+      return job.Schedule(dependsOn);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static JobHandle ScheduleOrRun<T>(this T job, int arrayLength, int minBatchSize,
+                                             JobHandle dependsOn = default)
+        where T : struct, IJobParallelFor
+    {
+      if (JobScheduling.SequentialMode)
+      {
+        dependsOn.Complete();
+        if (arrayLength > 0) job.Run(arrayLength);
+        return default;
+      }
+      if (arrayLength <= 0) return dependsOn;
+      return job.Schedule(arrayLength, JobScheduling.ComputeAdaptiveBatchSize(arrayLength, minBatchSize), dependsOn);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static JobHandle ScheduleOrRun<T, TElement>(this T job, NativeList<TElement> list, int minBatchSize,
+                                                       JobHandle dependsOn = default)
+        where T : struct, IJobParallelForDefer
+        where TElement : unmanaged
+    {
+      if (JobScheduling.SequentialMode)
+      {
+        dependsOn.Complete();
+        int len = list.Length;
+        for (int i = 0; i < len; i++) job.Execute(i);
+        return default;
+      }
+      return job.Schedule(list, minBatchSize, dependsOn);
     }
   }
 }

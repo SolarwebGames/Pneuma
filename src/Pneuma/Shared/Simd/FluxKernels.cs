@@ -250,5 +250,149 @@ namespace SolarWeb.Pneuma.Simd
         tCv[j] += frac * cv;
       }
     }
+
+    /// <summary>
+    /// One gas row of <see cref="Jobs.Diffusion.AccumulateRegionDiffusionFlux"/>: rounds per-face
+    /// float flux to micromoles (round-to-nearest-even) and scatters non-zero deltas to the two
+    /// endpoint regions, returning the net open-boundary flux for this gas.
+    ///
+    /// Vectorises the zero-skip and float-to-int rounding across <c>Vector&lt;float&gt;.Count</c>
+    /// faces at a time, touching <paramref name="pFaceA"/>, <paramref name="pFaceB"/> and
+    /// <paramref name="pGasDelta"/> only for faces whose rounded flux is non-zero.
+    /// </summary>
+    public static long AccumulateGasFluxRow(
+        float* pFlux, int* pFaceA, int* pFaceB, long* pGasDelta,
+        int faceCount, int sentinelIndex)
+    {
+      long boundaryFlux = 0;
+      int f = 0;
+
+      if (UseVector && Vector.IsHardwareAccelerated)
+      {
+        int w = Vector<float>.Count;
+        var vHalf = new Vector<float>(0.5f);
+        // Largest float strictly less than 2^31 (2147483648f), so ConvertToInt32 cannot overflow.
+        var vIntLimit = new Vector<float>(2147483520f);
+        var vZeroInt = Vector<int>.Zero;
+
+        for (; f <= faceCount - w; f += w)
+        {
+          Vector<float> vf = Vector.LoadUnsafe(ref *(pFlux + f));
+          if (Vector.LessThanAll(Vector.Abs(vf), vHalf)) continue;
+
+          Vector<float> vRounded = Vector.Round(vf);
+          if (Vector.LessThanAll(Vector.Abs(vRounded), vIntLimit))
+          {
+            Vector<int> vi = Vector.ConvertToInt32(vRounded);
+            if (Vector.EqualsAll(vi, vZeroInt)) continue;
+
+            for (int k = 0; k < w; k++)
+            {
+              int d = vi[k];
+              if (d == 0) continue;
+              int fIdx = f + k;
+              int iA = pFaceA[fIdx];
+              int iB = pFaceB[fIdx];
+              bool aSent = iA == sentinelIndex;
+              bool bSent = iB == sentinelIndex;
+              if (aSent && bSent) continue;
+              if (!aSent) pGasDelta[iA] -= d;
+              if (!bSent) pGasDelta[iB] += d;
+              if (aSent) boundaryFlux += d;
+              else if (bSent) boundaryFlux -= d;
+            }
+          }
+          else
+          {
+            for (int k = 0; k < w; k++)
+            {
+              float r = vRounded[k];
+              long d = (long)r;
+              if (d == 0) continue;
+              int fIdx = f + k;
+              int iA = pFaceA[fIdx];
+              int iB = pFaceB[fIdx];
+              bool aSent = iA == sentinelIndex;
+              bool bSent = iB == sentinelIndex;
+              if (aSent && bSent) continue;
+              if (!aSent) pGasDelta[iA] -= d;
+              if (!bSent) pGasDelta[iB] += d;
+              if (aSent) boundaryFlux += d;
+              else if (bSent) boundaryFlux -= d;
+            }
+          }
+        }
+      }
+
+      for (; f < faceCount; f++)
+      {
+        float flux = pFlux[f];
+        if (flux > -0.5f && flux < 0.5f) continue;
+
+        long d = (long)MathF.Round(flux, MidpointRounding.ToEven);
+        if (d == 0) continue;
+
+        int iA = pFaceA[f];
+        int iB = pFaceB[f];
+        bool aSent = iA == sentinelIndex;
+        bool bSent = iB == sentinelIndex;
+        if (aSent && bSent) continue;
+
+        if (!aSent) pGasDelta[iA] -= d;
+        if (!bSent) pGasDelta[iB] += d;
+        if (aSent) boundaryFlux += d;
+        else if (bSent) boundaryFlux -= d;
+      }
+
+      return boundaryFlux;
+    }
+
+    /// <summary>
+    /// Condensed-phase accumulation for <see cref="Jobs.Diffusion.SyncAndPrecomputeRegions"/>:
+    /// accumulates <c>(liquid + solid) * cPerUMol</c> into <paramref name="tCond"/> and
+    /// <c>max(0, liquid) * vPerUMol</c> into <paramref name="tLiqVol"/> across <paramref name="count"/>
+    /// regions.
+    /// </summary>
+    public static void AccumulateCondensedTotals(
+        long* liqRow, long* solRow, float* tCond, float* tLiqVol,
+        float cPerUMol, float vPerUMol, int count)
+    {
+      int j = 0;
+
+      if (UseVector && HardwareAccelerated && MixedWidthOk)
+      {
+        int wL = Vector<long>.Count;
+        int wF = Vector<float>.Count;
+        var zeroL = Vector<long>.Zero;
+        var vc = new Vector<float>(cPerUMol);
+        var vv = new Vector<float>(vPerUMol);
+
+        for (; j <= count - wF; j += wF)
+        {
+          Vector<long> liq0 = Vector.LoadUnsafe(ref *(liqRow + j));
+          Vector<long> liq1 = Vector.LoadUnsafe(ref *(liqRow + j + wL));
+          Vector<long> sol0 = Vector.LoadUnsafe(ref *(solRow + j));
+          Vector<long> sol1 = Vector.LoadUnsafe(ref *(solRow + j + wL));
+
+          Vector<long> held0 = liq0 + sol0;
+          Vector<long> held1 = liq1 + sol1;
+          Vector<float> heldF = Vector.Narrow(Vector.ConvertToDouble(held0), Vector.ConvertToDouble(held1));
+          (Vector.LoadUnsafe(ref *(tCond + j)) + heldF * vc).StoreUnsafe(ref *(tCond + j));
+
+          Vector<long> posLiq0 = Vector.ConditionalSelect(Vector.GreaterThan(liq0, zeroL), liq0, zeroL);
+          Vector<long> posLiq1 = Vector.ConditionalSelect(Vector.GreaterThan(liq1, zeroL), liq1, zeroL);
+          Vector<float> liqF = Vector.Narrow(Vector.ConvertToDouble(posLiq0), Vector.ConvertToDouble(posLiq1));
+          (Vector.LoadUnsafe(ref *(tLiqVol + j)) + liqF * vv).StoreUnsafe(ref *(tLiqVol + j));
+        }
+      }
+
+      for (; j < count; j++)
+      {
+        long liq = liqRow[j];
+        long held = liq + solRow[j];
+        if (held != 0) tCond[j] += (float)held * cPerUMol;
+        if (liq > 0) tLiqVol[j] += (float)liq * vPerUMol;
+      }
+    }
   }
 }

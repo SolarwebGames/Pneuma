@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.GasExchange;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Collections;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Jobs.GasExchange;
@@ -37,7 +38,7 @@ namespace SolarWeb.Pneuma.Simulation
       var clearHandle = new ClearExchangerResults
       {
         ActualFluxResultsUMol = buf.ActualFluxResultsUMol,
-      }.Schedule(sortHandle);
+      }.ScheduleOrRun(sortHandle);
 
       // 3. Process batches grouped strictly by their SampleRate
       JobHandle combined = clearHandle;
@@ -206,7 +207,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,
         TimeStep = timeStep,
-      }.Schedule(batchCount, 32, dependency);
+      }.ScheduleOrRun(batchCount, 32, dependency);
     }
 
   }

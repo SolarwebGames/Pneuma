@@ -1279,6 +1279,7 @@ namespace SolarWeb.Pneuma.Simulation
       int faceCount = State.DynamicRegions.FaceCount[slot];
       for (int k = faceStart; k < faceStart + faceCount; k++)
       {
+        if (!detached) RestoreSiblingFaceBeforeTombstone(k, dynRegIdx, parentRegIdx);
         State.DynamicFaces.RegionA[k] = State.SentinelRegionIndex;
         State.DynamicFaces.RegionB[k] = State.SentinelRegionIndex;
         State.DynamicFaces.SourceEdge[k] = -1;
@@ -1294,6 +1295,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.WorldIdx[slot] = -1;
       State.DynamicRegions.FaceStart[slot] = 0;
       State.DynamicRegions.FaceCount[slot] = 0;
+      if (!detached) RepointSiblingFacesToParent(slot, dynRegIdx, parentRegIdx);
       State.DynamicRegions.Detached[slot] = 0;
 
       // Region-range passes stop at LiveRegionEnd, so a slot above the high-water mark is never
@@ -1331,6 +1333,82 @@ namespace SolarWeb.Pneuma.Simulation
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Case 1 of sibling-face restoration: if <paramref name="dynRegIdx"/> tombstoned a
+    /// previously-split sibling's face to <paramref name="parentRegIdx"/> when it split, move
+    /// face <paramref name="k"/> back into that sibling's tombstoned slot pointing to
+    /// <paramref name="parentRegIdx"/> before <paramref name="k"/> is tombstoned.
+    /// </summary>
+    private void RestoreSiblingFaceBeforeTombstone(int k, int dynRegIdx, int parentRegIdx)
+    {
+      int a = State.DynamicFaces.RegionA[k];
+      int b = State.DynamicFaces.RegionB[k];
+      int otherReg = (a == dynRegIdx) ? b : a;
+      if (otherReg < State.DynamicRegionPoolStart || otherReg >= State.SentinelRegionIndex)
+        return;
+
+      int otherSlot = otherReg - State.DynamicRegionPoolStart;
+      if (State.DynamicRegions.Parent[otherSlot] != parentRegIdx || State.DynamicRegions.Detached[otherSlot] != 0)
+        return;
+
+      int oStart = State.DynamicRegions.FaceStart[otherSlot];
+      int oCount = State.DynamicRegions.FaceCount[otherSlot];
+      for (int n = 0; n < oCount; n++)
+      {
+        int ni = oStart + n;
+        if (State.DynamicFaces.RegionA[ni] == State.SentinelRegionIndex &&
+            State.DynamicFaces.RegionB[ni] == State.SentinelRegionIndex)
+        {
+          State.DynamicFaces.RegionA[ni] = otherReg;
+          State.DynamicFaces.RegionB[ni] = parentRegIdx;
+          State.DynamicFaces.Type[ni] = State.DynamicFaces.Type[k];
+          State.DynamicFaces.GasPermeability[ni] = State.DynamicFaces.GasPermeability[k];
+          State.DynamicFaces.ThermalConductivity[ni] = State.DynamicFaces.ThermalConductivity[k];
+          State.DynamicFaces.RadiativeConductivity[ni] = State.DynamicFaces.RadiativeConductivity[k];
+          State.DynamicFaces.MaxPressureDeltaKpa[ni] = State.DynamicFaces.MaxPressureDeltaKpa[k];
+          State.DynamicFaces.SurfaceArea[ni] = State.DynamicFaces.SurfaceArea[k];
+          State.DynamicFaces.MinCollisionDiameter[ni] = State.DynamicFaces.MinCollisionDiameter[k];
+          State.DynamicFaces.MaxCollisionDiameter[ni] = State.DynamicFaces.MaxCollisionDiameter[k];
+          State.DynamicFaces.SourceEdge[ni] = State.DynamicFaces.SourceEdge[k];
+          State.DynamicFaces.LimitedVel[ni] = 0f;
+          State.DynamicFaces.MaxSafeAdvection[ni] = 0f;
+          State.DynamicFaces.TFactor[ni] = 0f;
+          State.DynamicFaces.FlowDirection[ni] = State.DynamicFaces.FlowDirection[k];
+          State.DynamicFaces.ActivePumpRate[ni] = 0f;
+          State.DynamicFaces.MaxPumpPressureKpa[ni] = State.DynamicFaces.MaxPumpPressureKpa[k];
+          State.DynamicFaces.RegulatorKpa[ni] = State.DynamicFaces.RegulatorKpa[k];
+          State.DynamicFaces.WindExposureX[ni] = 0f;
+          State.DynamicFaces.WindExposureZ[ni] = 0f;
+          State.DynamicFaces.FacePressureOffsetKpa[ni] = State.DynamicFaces.FacePressureOffsetKpa[k];
+          return;
+        }
+      }
+    }
+
+    /// <summary>
+    /// Case 2 of sibling-face restoration: any sibling that split after
+    /// <paramref name="dynRegIdx"/> owns a face in its own range referencing
+    /// <paramref name="dynRegIdx"/>. Re-point it to <paramref name="parentRegIdx"/> before
+    /// <paramref name="dynRegIdx"/> is zeroed and freed.
+    /// </summary>
+    private void RepointSiblingFacesToParent(int absorbedSlot, int dynRegIdx, int parentRegIdx)
+    {
+      for (int s = 0; s < State.DynRegionHighWater; s++)
+      {
+        if (s == absorbedSlot || State.DynamicRegions.Parent[s] != parentRegIdx) continue;
+        int sStart = State.DynamicRegions.FaceStart[s];
+        int sCount = State.DynamicRegions.FaceCount[s];
+        for (int n = 0; n < sCount; n++)
+        {
+          int ni = sStart + n;
+          if (State.DynamicFaces.RegionA[ni] == dynRegIdx)
+            State.DynamicFaces.RegionA[ni] = parentRegIdx;
+          if (State.DynamicFaces.RegionB[ni] == dynRegIdx)
+            State.DynamicFaces.RegionB[ni] = parentRegIdx;
+        }
+      }
+    }
 
     /// <summary>Counts a newly activated slot and raises the pool high-water mark to cover it.</summary>
     private void MarkSlotLive(int slot)

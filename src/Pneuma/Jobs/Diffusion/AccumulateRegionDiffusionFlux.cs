@@ -1,6 +1,7 @@
 using System.Threading;
 using SolarWeb.Pneuma.Compiler;
 using SolarWeb.Pneuma.MathA;
+using SolarWeb.Pneuma.Simd;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -112,6 +113,18 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       int fluxOffset = g * FaceStride;
 
       long* pGasDelta = (long*)PendingGasDelta.GetUnsafePtr();
+
+      if (SkipCondensed || g != 0)
+      {
+        float* pFlux = (float*)FaceGasFlux.GetUnsafeReadOnlyPtr() + fluxOffset;
+        int* pFaceA = (int*)FaceRegionA.GetUnsafeReadOnlyPtr();
+        int* pFaceB = (int*)FaceRegionB.GetUnsafeReadOnlyPtr();
+        long boundaryDelta = FluxKernels.AccumulateGasFluxRow(
+            pFlux, pFaceA, pFaceB, pGasDelta + gasOffset, FaceCount, SentinelIndex);
+        if (BoundaryFluxUMoles.IsCreated && boundaryDelta != 0)
+          BoundaryFluxUMoles[g] += boundaryDelta;
+        return;
+      }
 
       if (g == 0 && !SkipCondensed && ClearDiagnostics && LiquidPumpWorkJ.IsCreated)
       {

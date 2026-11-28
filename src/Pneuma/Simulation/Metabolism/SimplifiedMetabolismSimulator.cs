@@ -2,6 +2,7 @@ using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Metabolism;
 using SolarWeb.Pneuma.Logging;
 using SolarWeb.Pneuma.Metabolism;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Simulation
@@ -82,7 +83,7 @@ namespace SolarWeb.Pneuma.Simulation
 
           Integrity = batch.AnimalIntegrity
         };
-        var handle = job.Schedule(batch.Count, 32, dependency);
+        var handle = job.ScheduleOrRun(batch.Count, 32, dependency);
         combined = JobHandle.CombineDependencies(combined, handle);
       }
 

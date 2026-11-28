@@ -1,5 +1,6 @@
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Sync;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Simulation
@@ -48,7 +49,7 @@ namespace SolarWeb.Pneuma.Simulation
         ActiveTicks = State.RegionStates.ActiveTicks,
         SentinelRegionIndex = State.SentinelRegionIndex,
         HysteresisTicks = 10
-      }.Schedule(State.SimRegionCount, 64, dependency);
+      }.ScheduleOrRun(State.SimRegionCount, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
@@ -78,7 +79,7 @@ namespace SolarWeb.Pneuma.Simulation
         TotalFaceCount = State.RegionFaceBuffer.TotalFaceCount,
         RoomCount = State.RegionStates.RoomCount,
         SentinelRegionIndex = State.SentinelRegionIndex
-      }.Schedule(dependency);
+      }.ScheduleOrRun(dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }

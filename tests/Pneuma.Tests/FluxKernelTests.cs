@@ -353,5 +353,96 @@ namespace SolarWeb.Pneuma.Tests
         Assert.That(vector.Delta, Is.EqualTo(scalar.Delta), $"count={count}: deltas not zeroed identically");
       }
     }
+
+    [Test]
+    public unsafe void AccumulateGasFluxRow_IsBitIdentical_AcrossBatchSizes()
+    {
+      Assume.That(FluxKernels.HardwareAccelerated, "Vector<float> not hardware accelerated here.");
+
+      const int regions = 32;
+      const int sentinel = 31;
+      int[] counts = { 2016, 127, 33, 9, 8, 7, 1, 0 };
+
+      foreach (int count in counts)
+      {
+        var rng = new Random(1337 + count);
+        var flux = new float[count];
+        var faceA = new int[count];
+        var faceB = new int[count];
+        float[] edgeValues = { 0f, -0f, 1e-7f, -1e-7f, 0.49999f, -0.49999f, 0.5f, -0.5f, 1.5f, -1.5f, 2.5f, -2.5f, 3.0e9f, -3.0e9f };
+
+        for (int i = 0; i < count; i++)
+        {
+          faceA[i] = rng.Next(regions);
+          faceB[i] = rng.Next(regions);
+          flux[i] = (i < edgeValues.Length)
+              ? edgeValues[i]
+              : (rng.Next(4) == 0 ? (float)((rng.NextDouble() - 0.5) * 1e6) : (float)((rng.NextDouble() - 0.5) * 0.4));
+        }
+
+        long Run(bool useVector, long[] deltas)
+        {
+          bool prev = FluxKernels.UseVector;
+          FluxKernels.UseVector = useVector;
+          try
+          {
+            fixed (float* pf = flux)
+            fixed (int* pa = faceA, pb = faceB)
+            fixed (long* pd = deltas)
+              return FluxKernels.AccumulateGasFluxRow(pf, pa, pb, pd, count, sentinel);
+          }
+          finally { FluxKernels.UseVector = prev; }
+        }
+
+        var dScalar = new long[regions];
+        var dVector = new long[regions];
+        long bScalar = Run(false, dScalar);
+        long bVector = Run(true, dVector);
+
+        Assert.That(bVector, Is.EqualTo(bScalar), $"count={count}: boundary flux diverged");
+        Assert.That(dVector, Is.EqualTo(dScalar), $"count={count}: region deltas diverged");
+      }
+    }
+
+    [Test]
+    public unsafe void AccumulateCondensedTotals_IsBitIdentical_AcrossBatchSizes()
+    {
+      Assume.That(FluxKernels.HardwareAccelerated, "Vector<long> not hardware accelerated here.");
+
+      int[] counts = { MaxBatch, 127, 33, 9, 8, 7, 1, 0 };
+
+      foreach (int count in counts)
+      {
+        var rng = new Random(4242 + count);
+        var liq = new long[count];
+        var sol = new long[count];
+        for (int i = 0; i < count; i++)
+        {
+          liq[i] = rng.Next(4) == 0 ? 0L : (long)(rng.NextDouble() * 1_000_000_000L);
+          sol[i] = rng.Next(4) == 0 ? 0L : (long)(rng.NextDouble() * 1_000_000_000L);
+        }
+
+        (float[] cond, float[] vol) Run(bool useVector)
+        {
+          var cond = new float[count];
+          var vol = new float[count];
+          bool prev = FluxKernels.UseVector;
+          FluxKernels.UseVector = useVector;
+          try
+          {
+            fixed (long* pl = liq, ps = sol)
+            fixed (float* pc = cond, pv = vol)
+              FluxKernels.AccumulateCondensedTotals(pl, ps, pc, pv, 75.3e-6f, 18.0e-6f, count);
+          }
+          finally { FluxKernels.UseVector = prev; }
+          return (cond, vol);
+        }
+
+        var sc = Run(false);
+        var ve = Run(true);
+        AssertBitsEqual(sc.cond, ve.cond, $"count={count}: condensed capacity");
+        AssertBitsEqual(sc.vol, ve.vol, $"count={count}: liquid volume");
+      }
+    }
   }
 }

@@ -40,6 +40,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> CellBottomConductivity;
     [ReadOnly] public NativeArray<float> CellTopRadiativeConductivity;
     [ReadOnly] public NativeArray<float> CellBottomRadiativeConductivity;
+    [ReadOnly] public NativeArray<float> CellTopMaxPressureDeltaKpa;
+    [ReadOnly] public NativeArray<float> CellBottomMaxPressureDeltaKpa;
 
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
     [ReadOnly] public NativeArray<int> SimToWorldIndex;
@@ -88,6 +90,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float totalP = 0f;
         float totalK = 0f;
         float totalRad = 0f;
+        float slabMinMaxPressure = float.MaxValue;
         int counted = 0;
 
         for (int p = 0; p < pairCount; p++)
@@ -109,12 +112,16 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
             totalP += CellTopPermeability[worldIdx];
             totalK += CellTopConductivity[worldIdx];
             totalRad += CellTopRadiativeConductivity[worldIdx];
+            float cellMaxP = CellTopMaxPressureDeltaKpa[worldIdx];
+            if (cellMaxP < slabMinMaxPressure) slabMinMaxPressure = cellMaxP;
           }
           else
           {
             totalP += CellBottomPermeability[worldIdx];
             totalK += CellBottomConductivity[worldIdx];
             totalRad += CellBottomRadiativeConductivity[worldIdx];
+            float cellMaxP = CellBottomMaxPressureDeltaKpa[worldIdx];
+            if (cellMaxP < slabMinMaxPressure) slabMinMaxPressure = cellMaxP;
           }
         }
 
@@ -132,7 +139,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         // of exactly 1, and FaceAggregator sums them, so one unit per counted cell reproduces the
         // build-time total when nothing is split out.
         FaceSurfaceArea[faceIdx] = counted;
-        FaceMaxPressureDeltaKpa[faceIdx] = float.MaxValue;
+        FaceMaxPressureDeltaKpa[faceIdx] = slabMinMaxPressure;
         MinCollisionDiameter[faceIdx] = 0f;
         MaxCollisionDiameter[faceIdx] = float.MaxValue;
         FaceActivePumpRate[faceIdx] = 0f;

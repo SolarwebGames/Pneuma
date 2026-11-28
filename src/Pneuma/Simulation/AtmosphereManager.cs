@@ -300,6 +300,7 @@ namespace SolarWeb.Pneuma.Simulation
 
 		public void Tick(float timeStep, int elapsedTicks = 1)
 		{
+			Scheduling.JobScheduling.SequentialMode = SequentialMode;
 			long totalStart = Logging.TickProfiler.Begin();
 			try
 			{
@@ -345,6 +346,8 @@ namespace SolarWeb.Pneuma.Simulation
 					CellBottomConductivity = State.TopologyBuffer.CellBottomConductivity,
 					CellTopRadiativeConductivity = State.TopologyBuffer.CellTopRadiativeConductivity,
 					CellBottomRadiativeConductivity = State.TopologyBuffer.CellBottomRadiativeConductivity,
+					CellTopMaxPressureDeltaKpa = State.TopologyBuffer.CellTopMaxPressureDeltaKpa,
+					CellBottomMaxPressureDeltaKpa = State.TopologyBuffer.CellBottomMaxPressureDeltaKpa,
 
 					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
 					SimToWorldIndex = State.GridLookups.SimToWorldIndex,

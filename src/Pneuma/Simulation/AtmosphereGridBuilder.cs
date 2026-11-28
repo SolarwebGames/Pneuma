@@ -116,6 +116,12 @@ namespace SolarWeb.Pneuma.Simulation
             newGrid.TopologyBuffer.CellTopRadiativeConductivity[i] = config.CellTopRadiativeConductivity[i];
           if (config.CellBottomRadiativeConductivity != null)
             newGrid.TopologyBuffer.CellBottomRadiativeConductivity[i] = config.CellBottomRadiativeConductivity[i];
+          newGrid.TopologyBuffer.CellTopMaxPressureDeltaKpa[i] = config.CellTopMaxPressureDeltaKpa != null
+            ? config.CellTopMaxPressureDeltaKpa[i]
+            : float.MaxValue;
+          newGrid.TopologyBuffer.CellBottomMaxPressureDeltaKpa[i] = config.CellBottomMaxPressureDeltaKpa != null
+            ? config.CellBottomMaxPressureDeltaKpa[i]
+            : float.MaxValue;
           if (config.CellTopCapacity != null)
             newGrid.TopologyBuffer.CellTopCapacity[i] = config.CellTopCapacity[i];
           if (config.CellBottomCapacity != null)
@@ -286,6 +292,8 @@ namespace SolarWeb.Pneuma.Simulation
           CellBottomConductivity = newGrid.TopologyBuffer.CellBottomConductivity,
           CellTopRadiativeConductivity = newGrid.TopologyBuffer.CellTopRadiativeConductivity,
           CellBottomRadiativeConductivity = newGrid.TopologyBuffer.CellBottomRadiativeConductivity,
+          CellTopMaxPressureDeltaKpa = newGrid.TopologyBuffer.CellTopMaxPressureDeltaKpa,
+          CellBottomMaxPressureDeltaKpa = newGrid.TopologyBuffer.CellBottomMaxPressureDeltaKpa,
 
           WorldToRegionIndex = newGrid.GridLookups.WorldToRegionIndex,
           SimToWorldIndex = newGrid.GridLookups.SimToWorldIndex,

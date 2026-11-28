@@ -1,5 +1,6 @@
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Diffusion.Jobs;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Jobs.Diffusion;
 using SolarWeb.Pneuma.Jobs.Sync;
@@ -37,6 +38,8 @@ namespace SolarWeb.Pneuma.Simulation
         SolidUMoles = State.SolidComposition.uMoles,
         CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
         LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
+        CondensableGasIndices = manager.GasRegistry.GasData.CondensableGasIndices,
+        CondensableGasCount = manager.GasRegistry.GasData.CondensableGasCount,
         LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
         SentinelIndex = State.SentinelRegionIndex,
 
@@ -67,14 +70,14 @@ namespace SolarWeb.Pneuma.Simulation
 
       // Only regions that can hold gas: static + live dynamic slots. Slots above the high-water mark
       // are free and were reset when released, so re-syncing them every tick was pure waste.
-      var liveHandle = syncJob.ScheduleBatch(State.LiveRegionEnd, SyncAndPrecomputeRegions.MaxBatch, dependency);
+      var liveHandle = syncJob.ScheduleOrRunBatch(State.LiveRegionEnd, SyncAndPrecomputeRegions.MaxBatch, dependency);
 
-      // The sentinel sits past the unused pool tail and must still be synced every tick â€”
+      // The sentinel sits past the unused pool tail and must still be synced every tick —
       // SyncSentinelPhysics relies on this job to derive its SpeedOfSound/TFactor/InvVolConst.
       // Chained rather than parallel so the two writers never overlap on the same arrays.
       var sentinelJob = syncJob;
       sentinelJob.IndexOffset = State.SentinelRegionIndex;
-      var syncHandle = sentinelJob.ScheduleBatch(1, 1, liveHandle);
+      var syncHandle = sentinelJob.ScheduleOrRunBatch(1, 1, liveHandle);
 
       // Snapshot liquid + solid condensable rows only (non-condensable rows are always zero).
       var snapshotHandle = new CopyPhaseSnapshots
@@ -86,7 +89,7 @@ namespace SolarWeb.Pneuma.Simulation
         CondensableGasIndices = manager.GasRegistry.GasData.CondensableGasIndices,
         CondensableGasCount = manager.GasRegistry.GasData.CondensableGasCount,
         RegionStride = State.RegionStride,
-      }.Schedule(dependency);
+      }.ScheduleOrRun(dependency);
 
       var combined = JobHandle.CombineDependencies(syncHandle, snapshotHandle);
       return AtmosphereManager.CompleteIfNeeded(combined);
@@ -105,7 +108,7 @@ namespace SolarWeb.Pneuma.Simulation
         DynamicRegionPoolStart = State.DynamicRegionPoolStart,
         SentinelIndex = State.SentinelRegionIndex,
         ActiveList = State.RegionStates.ActiveIndices,
-      }.Schedule(dependency);
+      }.ScheduleOrRun(dependency);
 
       if (manager.Metabolism.Batches.Count == 0)
         return handle;
@@ -119,7 +122,7 @@ namespace SolarWeb.Pneuma.Simulation
         WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
         SentinelRegionIndex = State.SentinelRegionIndex,
         ActiveCellList = activeCellListParallel
-      }.Schedule(State.Stride, 64, dependency);
+      }.ScheduleOrRun(State.Stride, 64, dependency);
 
       return JobHandle.CombineDependencies(handle, cellHandle);
     }
@@ -153,7 +156,7 @@ namespace SolarWeb.Pneuma.Simulation
         TimeStep = timeStep,
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
-      }.Schedule(dynFaceCount, 32, dependency);
+      }.ScheduleOrRun(dynFaceCount, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
@@ -186,7 +189,7 @@ namespace SolarWeb.Pneuma.Simulation
         TimeStep = timeStep,
         FaceActivePumpRate = State.RegionFaceBuffer.FaceActivePumpRate,
         FaceFlowDirection = State.RegionFaceBuffer.FaceFlowDirection,
-      }.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
+      }.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }

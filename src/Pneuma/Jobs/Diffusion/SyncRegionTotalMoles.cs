@@ -36,6 +36,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<long> SolidUMoles;                 // GasCount * RegionStride
     [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity; // [gas] J/mol/K
     [ReadOnly] public NativeArray<float> LiquidMolarVolume;          // [gas] m^3/mol
+    [ReadOnly] public NativeArray<int> CondensableGasIndices;
+    public int CondensableGasCount;
     public float AmbientTemp;
 
     // Every written array opts out of the parallel-for range check: the sentinel is scheduled as its
@@ -110,17 +112,27 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         long* liqPtr = (long*)LiquidUMoles.GetUnsafeReadOnlyPtr();
         long* solPtr = (long*)SolidUMoles.GetUnsafeReadOnlyPtr();
         bool haveVolumes = LiquidMolarVolume.IsCreated;
-        for (int g = 0; g < GasCount; g++)
+        if (CondensableGasIndices.IsCreated)
         {
-          int rowBase = g * RegionStride + startIndex;
-          float cPerUMol = CondensedMolarHeatCapacity[g] * 1e-6f;
-          float vPerUMol = haveVolumes ? LiquidMolarVolume[g] * 1e-6f : 0f;
-          for (int j = 0; j < count; j++)
+          for (int ci = 0; ci < CondensableGasCount; ci++)
           {
-            long liq = liqPtr[rowBase + j];
-            long held = liq + solPtr[rowBase + j];
-            if (held != 0) tCond[j] += (float)held * cPerUMol;
-            if (liq > 0) tLiqVol[j] += (float)liq * vPerUMol;
+            int g = CondensableGasIndices[ci];
+            int rowBase = g * RegionStride + startIndex;
+            float cPerUMol = CondensedMolarHeatCapacity[g] * 1e-6f;
+            float vPerUMol = haveVolumes ? LiquidMolarVolume[g] * 1e-6f : 0f;
+            FluxKernels.AccumulateCondensedTotals(
+                liqPtr + rowBase, solPtr + rowBase, tCond, tLiqVol, cPerUMol, vPerUMol, count);
+          }
+        }
+        else
+        {
+          for (int g = 0; g < GasCount; g++)
+          {
+            int rowBase = g * RegionStride + startIndex;
+            float cPerUMol = CondensedMolarHeatCapacity[g] * 1e-6f;
+            float vPerUMol = haveVolumes ? LiquidMolarVolume[g] * 1e-6f : 0f;
+            FluxKernels.AccumulateCondensedTotals(
+                liqPtr + rowBase, solPtr + rowBase, tCond, tLiqVol, cPerUMol, vPerUMol, count);
           }
         }
         for (int j = 0; j < count; j++) CondensedHeatCapacity[startIndex + j] = tCond[j];

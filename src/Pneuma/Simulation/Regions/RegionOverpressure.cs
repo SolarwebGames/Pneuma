@@ -1,3 +1,4 @@
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Diffusion;
@@ -17,19 +18,21 @@ namespace SolarWeb.Pneuma.Simulation
 
     public JobHandle DoDetectOverpressure(JobHandle dependency = default)
     {
-      JobHandle handle = dependency; if (State.SimRegionCount > 0)
+      JobHandle regionHandle = dependency;
+      if (State.SimRegionCount > 0)
       {
-        handle = new DetectRegionOverpressure
+        regionHandle = new DetectRegionOverpressure
         {
           PressureKpa = State.RegionGasComposition.PressureKpa,
           MaxPressureKpa = State.RegionPhysicsBuffer.MaxPressureKpa,
           OverpressureEvents = State.Events.OverpressureEvents.AsParallelWriter()
-        }.Schedule(State.RegionStates.ActiveIndices, 32, handle);
+        }.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       }
 
+      JobHandle faceHandle = dependency;
       if (State.RegionFaceBuffer.TotalFaceCount > 0)
       {
-        handle = new DetectFaceOverpressure
+        faceHandle = new DetectFaceOverpressure
         {
           FaceRegionA = State.RegionFaceBuffer.FaceRegionA,
           FaceRegionB = State.RegionFaceBuffer.FaceRegionB,
@@ -37,10 +40,10 @@ namespace SolarWeb.Pneuma.Simulation
           FaceMaxPressureDeltaKpa = State.RegionFaceBuffer.FaceMaxPressureDeltaKpa,
           SentinelRegionIndex = State.SentinelRegionIndex,
           OverpressureEvents = State.Events.OverpressureEvents.AsParallelWriter()
-        }.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, handle);
+        }.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
       }
 
-      return AtmosphereManager.CompleteIfNeeded(handle);
+      return AtmosphereManager.CompleteIfNeeded(JobHandle.CombineDependencies(regionHandle, faceHandle));
     }
   }
 }

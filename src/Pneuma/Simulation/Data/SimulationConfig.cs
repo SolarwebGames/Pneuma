@@ -39,6 +39,10 @@ namespace SolarWeb.Pneuma.Data
 		public float[] CellTopRadiativeConductivity;
 		public float[] CellBottomRadiativeConductivity;
 
+		// Optional: a config that leaves these null gets no roof/floor pressure rating (float.MaxValue).
+		public float[] CellTopMaxPressureDeltaKpa;
+		public float[] CellBottomMaxPressureDeltaKpa;
+
 		// Optional: a config that leaves these null gets no roof/floor mass and no wall emissivity.
 		public float[] CellTopCapacity;
 		public float[] CellBottomCapacity;

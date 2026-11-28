@@ -1,3 +1,4 @@
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Collections;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Jobs.Environment;
@@ -99,7 +100,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           MapWidth = state.MapWidth,
           MapHeight = state.MapHeight
         };
-        handle = fullCellsJob.Schedule(state.WorldCellCount, 64, dependency);
+        handle = fullCellsJob.ScheduleOrRun(state.WorldCellCount, 64, dependency);
 
         var fullFacesJob = new UpdateFaceWindExposure
         {
@@ -117,7 +118,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           FaceWindExposureZ = state.RegionFaceBuffer.FaceWindExposureZ,
           SentinelRegionIndex = state.SentinelRegionIndex
         };
-        handle = fullFacesJob.Schedule(state.RegionFaceBuffer.TotalFaceCount, 64, handle);
+        handle = fullFacesJob.ScheduleOrRun(state.RegionFaceBuffer.TotalFaceCount, 64, handle);
         return handle;
       }
 
@@ -133,7 +134,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           MapWidth = state.MapWidth,
           MapHeight = state.MapHeight
         };
-        handle = localCellsJob.Schedule(DirtyCells.Length, 32, dependency);
+        handle = localCellsJob.ScheduleOrRun(DirtyCells.Length, 32, dependency);
 
         var identifyFacesJob = new IdentifyAffectedFaces
         {
@@ -147,11 +148,11 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           IsFaceDirty = isFaceDirty,
           DirtyFaces = DirtyFaces.AsParallelWriter()
         };
-        handle = identifyFacesJob.Schedule(DirtyCells.Length, 32, handle);
+        handle = identifyFacesJob.ScheduleOrRun(DirtyCells.Length, 32, handle);
 
         // Clear the DirtyCells after processing
         var clearCellsJob = new ClearList { List = DirtyCells };
-        handle = clearCellsJob.Schedule(handle);
+        handle = clearCellsJob.ScheduleOrRun(handle);
 
         // Now schedule the face update for identified faces
         var updateDirtyFacesJob = new UpdateDirtyFaceWindExposure
@@ -168,11 +169,11 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           FaceWindExposureZ = state.RegionFaceBuffer.FaceWindExposureZ,
           IsFaceDirty = isFaceDirty
         };
-        handle = updateDirtyFacesJob.Schedule(DirtyFaces, 32, handle);
+        handle = updateDirtyFacesJob.ScheduleOrRun(DirtyFaces, 32, handle);
 
         // Clear the DirtyFaces after processing
         var clearFacesJob = new ClearList { List = DirtyFaces };
-        handle = clearFacesJob.Schedule(handle);
+        handle = clearFacesJob.ScheduleOrRun(handle);
       }
 
       return handle;

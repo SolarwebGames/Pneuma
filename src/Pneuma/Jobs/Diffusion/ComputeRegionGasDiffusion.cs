@@ -269,7 +269,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float* pMaxDia = (float*)MaxCollisionDiameter.GetUnsafeReadOnlyPtr() + startIndex;
       float* pRegKpa = (float*)FaceRegulatorKpa.GetUnsafeReadOnlyPtr() + startIndex;
 
-      bool canVectorize = FluxKernels.UseVector && Vector.IsHardwareAccelerated && !anyValve;
+      bool canVectorize = FluxKernels.UseVector && Vector.IsHardwareAccelerated;
       int w = Vector<float>.Count;
 
       var vZero = Vector<float>.Zero;
@@ -357,6 +357,60 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
             vFlux = Vector.ConditionalSelect(vSkip, vZero, vFlux * vMask);
             vFlux.StoreUnsafe(ref *(gasFlux + j));
+          }
+
+          if (anyValve)
+          {
+            for (int k = 0; k < j; k++)
+            {
+              sbyte flowDir = flowDirs[k];
+              if (flowDir == 0 || skip[k] != 0) continue;
+
+              bool canPass = (gasDiameter >= pMinDia[k]) & (gasDiameter <= pMaxDia[k]);
+              if (!canPass) { gasFlux[k] = 0f; continue; }
+
+              float fracA = fracAs[k];
+              float fracB = fracBs[k];
+              float combinedVel = combinedVels[k];
+
+              float advectedFrac = math.select(fracB, fracA, combinedVel > 0);
+              float advectionRate = combinedVel * advectedFrac * combinedScale;
+
+              float diffusionRate = perms[k] * (fracA - fracB) * tFactors[k] * scaledS;
+              if (perms[k] > 0f)
+                diffusionRate += exchanges[k] * (fracA - fracB) * TimeStep;
+
+              diffusionRate = valveOpen[k] != 0
+                  ? math.select(math.min(0f, diffusionRate), math.max(0f, diffusionRate), flowDir > 0)
+                  : 0f;
+
+              float gradEquilLimit = math.abs(fracA - fracB) * limitingMolesArr[k] * 0.25f / faceScales[k];
+              diffusionRate = math.clamp(diffusionRate, -gradEquilLimit, gradEquilLimit);
+
+              float pumpedFrac = math.select(fracB, fracA, flowDir > 0);
+              float pumpFlux = dirPumpRates[k] * pumpedFrac * TimeStep;
+
+              float advectionPlusPump = advectionRate + pumpFlux;
+              float sourceFrac = math.select(fracB, fracA, advectionPlusPump > 0);
+              float perGasLimit = advLimits[k] * sourceFrac;
+              float limitedAdvection = math.clamp(advectionPlusPump, -perGasLimit, perGasLimit);
+
+              float fluxVal = limitedAdvection + diffusionRate;
+
+              bool forward = fluxVal > 0;
+              float netSrcFrac = forward ? fracA : fracB;
+              float netSrcMoles = forward ? nAs[k] : nBs[k];
+              float combinedLimit = (netSrcMoles * netSrcFrac * safetyFactors[k]) / faceScales[k];
+
+              bool netSrcIsSentinel = forward ? aIsSentinel[k] != 0 : bIsSentinel[k] != 0;
+              if (netSrcIsSentinel)
+                combinedLimit = (headroomQuarter[k] * netSrcFrac) / headroomFaceCount[k];
+
+              fluxVal = math.clamp(fluxVal, -combinedLimit, combinedLimit);
+              fluxVal = math.select(math.min(0f, fluxVal), math.max(0f, fluxVal), flowDir > 0);
+
+              gasFlux[k] = fluxVal;
+            }
           }
 
           if (anyRegulator)

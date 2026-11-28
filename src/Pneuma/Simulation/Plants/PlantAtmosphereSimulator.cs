@@ -1,4 +1,5 @@
 using System;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -84,7 +85,7 @@ namespace SolarWeb.Pneuma.Simulation
         GasMolarMass = gasData.MolarMass
       };
 
-      var evalHandle = evalJob.Schedule(groupCount, 64, dependency);
+      var evalHandle = evalJob.ScheduleOrRun(groupCount, 64, dependency);
 
       var limitJob = new LimitPlantFlux
       {
@@ -116,7 +117,7 @@ namespace SolarWeb.Pneuma.Simulation
         Demand = demandBuffer,
         TouchedIndices = touchedDemandIndices
       };
-      evalHandle = limitJob.Schedule(evalHandle);
+      evalHandle = limitJob.ScheduleOrRun(evalHandle);
 
       JobHandle accHandle;
       if (groupCount <= 512)
@@ -145,7 +146,7 @@ namespace SolarWeb.Pneuma.Simulation
 
           GroupFluxScale = groupFluxScales,
           FluxAccumulator = state.RegionGasComposition.PlantNetFlux
-        }.Schedule(evalHandle);
+        }.ScheduleOrRun(evalHandle);
       }
       else
       {
@@ -174,7 +175,7 @@ namespace SolarWeb.Pneuma.Simulation
           GroupFluxScale = groupFluxScales,
           FluxAccumulator = state.RegionGasComposition.PlantNetFlux
         };
-        accHandle = accJob.Schedule(state.GasCount, math.max(1, state.GasCount / 8), evalHandle);
+        accHandle = accJob.ScheduleOrRun(state.GasCount, math.max(1, state.GasCount / 8), evalHandle);
       }
 
       var applyJob = new ApplyPlantFlux
@@ -188,7 +189,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionLiquidUMoles = state.LiquidComposition.uMoles
       };
 
-      return applyJob.Schedule(state.GasCount, math.max(1, state.GasCount / 8), accHandle);
+      return applyJob.ScheduleOrRun(state.GasCount, math.max(1, state.GasCount / 8), accHandle);
     }
 
     private void EnsureScratchBuffers(int groupCount, int demandSize)

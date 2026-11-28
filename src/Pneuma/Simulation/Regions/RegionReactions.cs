@@ -1,3 +1,4 @@
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 
 using SolarWeb.Pneuma.Grid;
@@ -51,7 +52,7 @@ namespace SolarWeb.Pneuma.Simulation
         MinCombustionPressureKpa = 5.0f,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 64, dependency);
+      var handle = job.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -84,7 +85,7 @@ namespace SolarWeb.Pneuma.Simulation
         CondensationRate = 2.0f,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
+      var handle = job.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -114,7 +115,7 @@ namespace SolarWeb.Pneuma.Simulation
         SkipSoluteScan = !manager.GasRegistry.GasData.HasSolutes,
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
+      var handle = job.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -140,7 +141,7 @@ namespace SolarWeb.Pneuma.Simulation
         MinCombustionPressureKpa = 5.0f,
         MinAutoIgnitionTemperature = manager.GasRegistry.GasData.MinAutoIgnitionTemperature,
         IgnitionEvents = State.Events.IgnitionEvents.AsParallelWriter()
-      }.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
+      }.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }

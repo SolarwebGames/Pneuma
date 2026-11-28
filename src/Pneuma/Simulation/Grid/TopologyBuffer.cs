@@ -45,6 +45,10 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> CellTopRadiativeConductivity;
     public NativeArray<float> CellBottomRadiativeConductivity;
 
+    /// <summary>Maximum pressure differential (kPa) the roof and floor slabs over and under each cell can withstand.</summary>
+    public NativeArray<float> CellTopMaxPressureDeltaKpa;
+    public NativeArray<float> CellBottomMaxPressureDeltaKpa;
+
     /// <summary>Heat capacity (J/K) of the roof and floor slabs over and under each cell — the bulk of a room's shell.</summary>
     public NativeArray<float> CellTopCapacity;
     public NativeArray<float> CellBottomCapacity;
@@ -81,6 +85,8 @@ namespace SolarWeb.Pneuma.Grid
       CellBottomConductivity.Resize(worldCellCount);
       CellTopRadiativeConductivity.Resize(worldCellCount);
       CellBottomRadiativeConductivity.Resize(worldCellCount);
+      CellTopMaxPressureDeltaKpa.Resize(worldCellCount);
+      CellBottomMaxPressureDeltaKpa.Resize(worldCellCount);
       CellTopCapacity.Resize(worldCellCount);
       CellBottomCapacity.Resize(worldCellCount);
       CellRadiativeConductivity.Resize(worldCellCount);
@@ -112,6 +118,8 @@ namespace SolarWeb.Pneuma.Grid
       CellBottomConductivity.SafeDispose();
       CellTopRadiativeConductivity.SafeDispose();
       CellBottomRadiativeConductivity.SafeDispose();
+      CellTopMaxPressureDeltaKpa.SafeDispose();
+      CellBottomMaxPressureDeltaKpa.SafeDispose();
       CellTopCapacity.SafeDispose();
       CellBottomCapacity.SafeDispose();
       CellRadiativeConductivity.SafeDispose();

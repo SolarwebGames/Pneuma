@@ -65,7 +65,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
       };
 
-      var handle = job.ScheduleBatch(State.RegionFaceBuffer.TotalFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);
+      var handle = job.ScheduleOrRunBatch(State.RegionFaceBuffer.TotalFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -81,7 +81,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceStride = State.RegionFaceBuffer.FaceStride
       };
 
-      var handle = job.ScheduleBatch(State.RegionFaceBuffer.TotalFaceCount, SumFaceTotalFlux.MaxBatch, dependency);
+      var handle = job.ScheduleOrRunBatch(State.RegionFaceBuffer.TotalFaceCount, SumFaceTotalFlux.MaxBatch, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -129,7 +129,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceCount = State.RegionFaceBuffer.TotalFaceCount,
         SentinelIndex = State.SentinelRegionIndex
       };
-      var gasHandle = job.Schedule(State.GasCount, 4, dependency);
+      var gasHandle = job.ScheduleOrRun(State.GasCount, 4, dependency);
 
       var condensedJob = new AccumulateCondensedFlux
       {
@@ -169,7 +169,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelIndex = State.SentinelRegionIndex
       };
       condensedJob.FaceTotalGasFlux = State.RegionFaceBuffer.FaceTotalGasFlux;
-      var condensedHandle = condensedJob.Schedule(dependency);
+      var condensedHandle = condensedJob.ScheduleOrRun(dependency);
       var handle = JobHandle.CombineDependencies(gasHandle, condensedHandle);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
@@ -205,7 +205,7 @@ namespace SolarWeb.Pneuma.Simulation
 
       // Every region that can hold gas, not the active list Ã¢â‚¬â€ see ApplyConservativeRegionFlux docs.
       // The sentinel is excluded: it is never written by accumulation.
-      var handle = job.ScheduleBatch(State.LiveRegionEnd, ApplyConservativeRegionFlux.MaxBatch, dependency);
+      var handle = job.ScheduleOrRunBatch(State.LiveRegionEnd, ApplyConservativeRegionFlux.MaxBatch, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -231,7 +231,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceThermalFlux = State.RegionFaceBuffer.FaceThermalFlux,
       };
 
-      var computeHandle = computeJob.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
+      var computeHandle = computeJob.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
 
       var applyJob = new ApplyRegionThermalFlux
       {
@@ -249,7 +249,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelIndex = State.SentinelRegionIndex
       };
 
-      var applyHandle = applyJob.Schedule(State.RegionStates.ActiveIndices, 32, computeHandle);
+      var applyHandle = applyJob.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, computeHandle);
       return AtmosphereManager.CompleteIfNeeded(applyHandle);
     }
 
@@ -280,7 +280,7 @@ namespace SolarWeb.Pneuma.Simulation
         EnclosingFaceThermalFlux = State.RegionFaceBuffer.EnclosingFaceThermalFlux,
         FaceRadiativeFlux = State.RegionFaceBuffer.FaceRadiativeFlux
       };
-      var solidHandle = solidJob.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
+      var solidHandle = solidJob.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
 
 
       var applyJob = new ApplyEnclosingFaceThermalFlux
@@ -303,7 +303,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelIndex = State.SentinelRegionIndex
       };
 
-      var applyHandle = applyJob.Schedule(State.RegionStates.ActiveIndices, 32, solidHandle);
+      var applyHandle = applyJob.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, solidHandle);
 
       return AtmosphereManager.CompleteIfNeeded(applyHandle);
     }
@@ -341,7 +341,7 @@ namespace SolarWeb.Pneuma.Simulation
         TimeStep = timeStep
       };
 
-      var handle = job.Schedule(State.RegionStates.ActiveIndices, 32, dependency);
+      var handle = job.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
@@ -371,7 +371,7 @@ namespace SolarWeb.Pneuma.Simulation
         TimeStep = timeStep,
         SentinelIndex = State.SentinelRegionIndex
       };
-      var handle = fusedJob.Schedule(State.RegionStates.ActiveIndices, 64, dependency);
+      var handle = fusedJob.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
   }
