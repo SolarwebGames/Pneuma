@@ -105,12 +105,19 @@ namespace SolarWeb.Pneuma.Jobs.UI
         // Only emit for extreme temperatures
         if (temp > 330f || temp < 255f)
         {
-          float centerX = (RegionMinX[rIdx] + RegionMaxX[rIdx]) * 0.5f;
-          float centerZ = (RegionMinZ[rIdx] + RegionMaxZ[rIdx]) * 0.5f;
+          int minX = RegionMinX[rIdx];
+          int maxX = RegionMaxX[rIdx];
+          int minZ = RegionMinZ[rIdx];
+          int maxZ = RegionMaxZ[rIdx];
+          float centerX = (minX + maxX + 1) * 0.5f;
+          float centerZ = (minZ + maxZ + 1) * 0.5f;
+          float halfX = math.max(0.5f, (maxX - minX + 1) * 0.5f);
+          float halfZ = math.max(0.5f, (maxZ - minZ + 1) * 0.5f);
 
           OutThermalPoints.Add(new ThermalPointData
           {
             Position = new float3(centerX, 0, centerZ),
+            HalfExtents = new float2(halfX, halfZ),
             Temperature = temp
           });
         }

@@ -65,8 +65,14 @@ namespace SolarWeb.Pneuma.Jobs.UI
     private void AddPoint(int rIdx, int gIdx, float deltaMoles, bool isSolid)
     {
       float3 color = GasOverlayColor[gIdx];
-      float centerX = (RegionMinX[rIdx] + RegionMaxX[rIdx] + 1) * 0.5f;
-      float centerZ = (RegionMinZ[rIdx] + RegionMaxZ[rIdx] + 1) * 0.5f;
+      int minX = RegionMinX[rIdx];
+      int maxX = RegionMaxX[rIdx];
+      int minZ = RegionMinZ[rIdx];
+      int maxZ = RegionMaxZ[rIdx];
+      float centerX = (minX + maxX + 1) * 0.5f;
+      float centerZ = (minZ + maxZ + 1) * 0.5f;
+      float halfX = math.max(0.5f, (maxX - minX + 1) * 0.5f);
+      float halfZ = math.max(0.5f, (maxZ - minZ + 1) * 0.5f);
 
       float intensity = math.saturate(deltaMoles / 10f);
 
@@ -74,6 +80,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
       {
         Position = new float3(centerX, 0, centerZ),
         Color = color,
+        HalfExtents = new float2(halfX, halfZ),
         IsSolid = isSolid,
         Intensity = intensity
       });

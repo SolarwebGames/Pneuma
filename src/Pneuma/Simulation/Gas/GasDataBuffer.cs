@@ -13,6 +13,7 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> EnthalpyOfCombustion_Jmol;
     [ReadOnly] public NativeArray<float3> CombustionColor;
     [ReadOnly] public NativeArray<float3> OverlayColor;
+    [ReadOnly] public NativeArray<float4> InGameColor;
 
     // Metabolic & Solubility
     [ReadOnly] public NativeArray<float> ChemicalAffinity;

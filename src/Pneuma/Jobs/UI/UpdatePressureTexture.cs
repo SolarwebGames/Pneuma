@@ -6,59 +6,85 @@ using UnityEngine;
 
 namespace SolarWeb.Pneuma.Jobs.UI
 {
+  /// <summary>
+  /// Extracts per-cell scalar pressure (kPa) and validity mask prior to wall-aware smoothing.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
-  public struct UpdatePressureTexture : IJobParallelFor
+  public struct ExtractPressureFieldJob : IJobParallelFor
   {
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
     [ReadOnly] public NativeArray<float> RegionPressureKpa;
-    [ReadOnly] public NativeArray<Color32> ColorLookupTable;
-    public NativeArray<Color32> OutPixels;
 
-    public int DynamicRegionPoolStart;
+    public NativeArray<float> OutPressure;
+    public NativeArray<byte> OutValidMask;
+
     public int SentinelRegionIndex;
     public float AtmosphereLow;
-    public float MaxPressureRange;
 
     public void Execute(int i)
     {
       if (i >= WorldToRegionIndex.Length)
       {
-        OutPixels[i] = new Color32(0, 0, 0, 0);
+        OutPressure[i] = AtmosphereLow;
+        OutValidMask[i] = 0;
         return;
       }
 
       int regIdx = WorldToRegionIndex[i];
-
-      // Allow rendering for the sentinel region (external environment)
-      bool trulyInvalid = regIdx == -1 || regIdx < 0 || regIdx >= RegionPressureKpa.Length;
-      int safeRegIdx = math.select(regIdx, SentinelRegionIndex, trulyInvalid);
-
-      // Secondary safety check for the safe index
-      if (safeRegIdx < 0 || safeRegIdx >= RegionPressureKpa.Length) safeRegIdx = 0;
-
-      float pressure = RegionPressureKpa[safeRegIdx];
-
-      // Handle NaN or Infinity which can occur during simulation instability
-      if (!math.isfinite(pressure))
+      bool invalid = regIdx < 0 || regIdx >= RegionPressureKpa.Length;
+      if (invalid)
       {
-        pressure = AtmosphereLow;
-        trulyInvalid = true;
+        OutPressure[i] = AtmosphereLow;
+        OutValidMask[i] = 0;
+        return;
       }
 
+      float pressure = RegionPressureKpa[regIdx];
+      if (!math.isfinite(pressure))
+      {
+        OutPressure[i] = AtmosphereLow;
+        OutValidMask[i] = 0;
+        return;
+      }
+
+      OutPressure[i] = pressure;
+      OutValidMask[i] = 1;
+    }
+  }
+
+  /// <summary>
+  /// Maps smoothed per-cell pressure through the LUT with a unified alpha across static and
+  /// dynamic regions so dynamic region subdivisions never pop visually.
+  /// </summary>
+  [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
+  public struct ApplyPressureLUTJob : IJobParallelFor
+  {
+    [ReadOnly] public NativeArray<float> SmoothedPressure;
+    [ReadOnly] public NativeArray<byte> ValidMask;
+    [ReadOnly] public NativeArray<Color32> ColorLookupTable;
+
+    public NativeArray<Color32> OutPixels;
+
+    public float AtmosphereLow;
+    public float MaxPressureRange;
+    public byte UnifiedAlpha;
+
+    public void Execute(int i)
+    {
+      if (ValidMask[i] == 0)
+      {
+        OutPixels[i] = new Color32(0, 0, 0, 0);
+        return;
+      }
+
+      float pressure = SmoothedPressure[i];
       float normalized = math.saturate((pressure - AtmosphereLow) / math.max(1f, MaxPressureRange));
 
-      // Map normalized pressure to LUT index (0 to ColorLookupTable.Length - 1)
-      int lutMax = ColorLookupTable.Length - 1;
-      int lutIndex = (int)math.round(normalized * lutMax);
-      lutIndex = math.clamp(lutIndex, 0, math.max(0, lutMax));
+      int lutMax = math.max(0, ColorLookupTable.Length - 1);
+      int lutIndex = math.clamp((int)math.round(normalized * lutMax), 0, lutMax);
 
       Color32 color = ColorLookupTable[lutIndex];
-
-      // Dynamic opacity logic
-      // Use 153 (0.6) for dynamic, 51 (0.2) for static/sentinel, 0 for truly invalid
-      byte alpha = (byte)math.select(51, 153, !trulyInvalid && regIdx >= DynamicRegionPoolStart && regIdx < SentinelRegionIndex);
-      color.a = (byte)math.select((int)alpha, 0, trulyInvalid);
-
+      color.a = UnifiedAlpha;
       OutPixels[i] = color;
     }
   }

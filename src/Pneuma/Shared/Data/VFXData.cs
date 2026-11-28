@@ -12,6 +12,7 @@ namespace SolarWeb.Pneuma.Data
   public struct ThermalPointData
   {
     public float3 Position;
+    public float2 HalfExtents;
     public float Temperature;
   }
 }

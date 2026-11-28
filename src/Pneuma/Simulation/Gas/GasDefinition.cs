@@ -11,6 +11,7 @@ namespace SolarWeb.Pneuma.Gas
     public string ChemicalFormula = string.Empty;
     public float3 CombustionColor;
     public float3 OverlayColor;
+    public float4 InGameColor;
 
     public GasProperties Properties;
   }

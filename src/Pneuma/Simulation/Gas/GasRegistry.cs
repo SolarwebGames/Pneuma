@@ -77,6 +77,7 @@ namespace SolarWeb.Pneuma.Gas
         EnthalpyOfCombustion_Jmol = new NativeArray<float>(GasCount, Allocator.Persistent),
         CombustionColor = new NativeArray<float3>(GasCount, Allocator.Persistent),
         OverlayColor = new NativeArray<float3>(GasCount, Allocator.Persistent),
+        InGameColor = new NativeArray<float4>(GasCount, Allocator.Persistent),
         MolarHeatCapacityCp = new NativeArray<float>(GasCount, Allocator.Persistent),
         MolarHeatCapacityCv = new NativeArray<float>(GasCount, Allocator.Persistent),
         CondensedMolarHeatCapacity = new NativeArray<float>(GasCount, Allocator.Persistent),
@@ -125,6 +126,7 @@ namespace SolarWeb.Pneuma.Gas
         GasData.EnthalpyOfCombustion_Jmol[i] = gas.Properties.EnthalpyOfCombustion_Jmol;
         GasData.CombustionColor[i] = gas.CombustionColor;
         GasData.OverlayColor[i] = gas.OverlayColor;
+        GasData.InGameColor[i] = gas.InGameColor;
         GasData.MolarHeatCapacityCp[i] = gas.Properties.MolarHeatCapacityCp;
         GasData.MolarHeatCapacityCv[i] = gas.Properties.MolarHeatCapacityCv;
         GasData.CondensedMolarHeatCapacity[i] = SolarWeb.Pneuma.MathA.ThermalMath.CondensedMolarHeatCapacity(gas.Properties.AtomCount);
@@ -308,6 +310,7 @@ namespace SolarWeb.Pneuma.Gas
       GasData.EnthalpyOfCombustion_Jmol.SafeDispose();
       GasData.CombustionColor.SafeDispose();
       GasData.OverlayColor.SafeDispose();
+      GasData.InGameColor.SafeDispose();
       GasData.ElementOxideGasId.SafeDispose();
       GasData.ElementOxideStoichiometry.SafeDispose();
       GasData.MolarHeatCapacityCp.SafeDispose();

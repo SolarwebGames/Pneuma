@@ -3,6 +3,7 @@ using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Data;
 using Unity.Collections;
 using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 using SolarWeb.Pneuma.Jobs.UI;
 
@@ -22,10 +23,29 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		public NativeArray<Color32> SpectrographLUT;
 
 		public NativeList<FlowArrowData> FlowArrows;
+		public NativeList<FlowCellSample> FlowFieldCells;
+		public NativeList<FlowCellSample> FlowFieldChevrons;
 		public NativeList<StressPointData> StressPoints;
 		public NativeList<ThermalPointData> ThermalPoints;
 		public NativeList<AmbientGasPointData> AmbientGasPoints;
 		public NativeList<PhaseChangePointData> PhaseChangePoints;
+
+		// Scratch buffers for wall/room-aware scalar overlay smoothing
+		private NativeArray<float> pressureScalarA;
+		private NativeArray<float> pressureScalarB;
+		private NativeArray<byte> pressureValidMask;
+
+		private NativeArray<float> spectroScalarA;
+		private NativeArray<float> spectroScalarB;
+		private NativeArray<byte> spectroValidMask;
+
+		// Scratch ping-pong buffers for cell-diffused flow field
+		private NativeArray<float2> flowVelA;
+		private NativeArray<float2> flowVelB;
+		private NativeArray<float3> flowColorA;
+		private NativeArray<float3> flowColorB;
+		private NativeArray<float> flowWeightA;
+		private NativeArray<float> flowWeightB;
 
 		public bool PressureVisualsRequested { get; set; }
 		public bool DangerVisualsRequested { get; set; }
@@ -39,18 +59,21 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		public bool IsPressureDataReady { get; private set; }
 		public bool IsDangerDataReady { get; private set; }
 		public bool IsFlowDataReady { get; private set; }
+		public bool IsFlowFieldDataReady { get; private set; }
 		public bool IsSpectrographDataReady { get; private set; }
 		public bool IsVFXDataReady { get; private set; }
 
 		public bool ConsumePressureDataReady() { return IsPressureDataReady; }
 		public bool ConsumeDangerDataReady() { return IsDangerDataReady; }
 		public bool ConsumeFlowDataReady() { return IsFlowDataReady; }
+		public bool ConsumeFlowFieldDataReady() { return IsFlowFieldDataReady; }
 		public bool ConsumeSpectrographDataReady() { return IsSpectrographDataReady; }
 		public bool ConsumeVFXDataReady() { return IsVFXDataReady; }
 
 		private JobHandle lastPressureJob;
 		private JobHandle lastDangerJob;
 		private JobHandle lastFlowJob;
+		private JobHandle lastFlowFieldJob;
 		private JobHandle lastSpectrographJob;
 		private JobHandle lastVFXJob;
 
@@ -64,6 +87,8 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			SpectrographPixelBuffer = new NativeArray<Color32>(cellCount, Allocator.Persistent);
 
 			FlowArrows = new NativeList<FlowArrowData>(1024, Allocator.Persistent);
+			FlowFieldCells = new NativeList<FlowCellSample>(4096, Allocator.Persistent);
+			FlowFieldChevrons = new NativeList<FlowCellSample>(1024, Allocator.Persistent);
 			StressPoints = new NativeList<StressPointData>(512, Allocator.Persistent);
 			ThermalPoints = new NativeList<ThermalPointData>(512, Allocator.Persistent);
 			AmbientGasPoints = new NativeList<AmbientGasPointData>(1024, Allocator.Persistent);
@@ -73,6 +98,39 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			DangerLUT = new NativeArray<Color32>(256, Allocator.Persistent);
 			SpectrographLUT = new NativeArray<Color32>(256, Allocator.Persistent);
 			InitializeLUTs();
+		}
+
+		private void EnsureScalarBuffers(int requiredSize, ref NativeArray<float> bufA, ref NativeArray<float> bufB, ref NativeArray<byte> mask)
+		{
+			if (!bufA.IsCreated || bufA.Length != requiredSize)
+			{
+				if (bufA.IsCreated) bufA.Dispose();
+				if (bufB.IsCreated) bufB.Dispose();
+				if (mask.IsCreated) mask.Dispose();
+				bufA = new NativeArray<float>(requiredSize, Allocator.Persistent);
+				bufB = new NativeArray<float>(requiredSize, Allocator.Persistent);
+				mask = new NativeArray<byte>(requiredSize, Allocator.Persistent);
+			}
+		}
+
+		private void EnsureFlowFieldBuffers(int requiredSize)
+		{
+			if (!flowVelA.IsCreated || flowVelA.Length != requiredSize)
+			{
+				if (flowVelA.IsCreated) flowVelA.Dispose();
+				if (flowVelB.IsCreated) flowVelB.Dispose();
+				if (flowColorA.IsCreated) flowColorA.Dispose();
+				if (flowColorB.IsCreated) flowColorB.Dispose();
+				if (flowWeightA.IsCreated) flowWeightA.Dispose();
+				if (flowWeightB.IsCreated) flowWeightB.Dispose();
+
+				flowVelA = new NativeArray<float2>(requiredSize, Allocator.Persistent);
+				flowVelB = new NativeArray<float2>(requiredSize, Allocator.Persistent);
+				flowColorA = new NativeArray<float3>(requiredSize, Allocator.Persistent);
+				flowColorB = new NativeArray<float3>(requiredSize, Allocator.Persistent);
+				flowWeightA = new NativeArray<float>(requiredSize, Allocator.Persistent);
+				flowWeightB = new NativeArray<float>(requiredSize, Allocator.Persistent);
+			}
 		}
 
 		private void InitializeLUTs()
@@ -110,43 +168,79 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			IsPressureDataReady = false;
 			IsDangerDataReady = false;
 			IsFlowDataReady = false;
+			IsFlowFieldDataReady = false;
 			IsSpectrographDataReady = false;
 			IsVFXDataReady = false;
 
 			JobHandle combined = dependency;
+			int requiredSize = State.MapWidth * State.MapHeight;
 
 			if (PressureVisualsRequested)
 			{
-				int requiredSize = State.MapWidth * State.MapHeight;
 				if (!PressurePixelBuffer.IsCreated || PressurePixelBuffer.Length != requiredSize)
 				{
 					if (PressurePixelBuffer.IsCreated) PressurePixelBuffer.Dispose();
 					PressurePixelBuffer = new NativeArray<Color32>(requiredSize, Allocator.Persistent);
 				}
+				EnsureScalarBuffers(requiredSize, ref pressureScalarA, ref pressureScalarB, ref pressureValidMask);
 
 				const float AtmosphereLow = 57f;
 				const float StandardAtmosphereKpa = 101.325f;
 				const float MaxPressureRange = (StandardAtmosphereKpa * 1.5f) - AtmosphereLow;
 
-				var job = new UpdatePressureTexture
+				var extractJob = new ExtractPressureFieldJob
 				{
 					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
 					RegionPressureKpa = State.RegionGasComposition.PressureKpa,
-					ColorLookupTable = PressureLUT,
-					OutPixels = PressurePixelBuffer,
-					DynamicRegionPoolStart = State.DynamicRegionPoolStart,
+					OutPressure = pressureScalarA,
+					OutValidMask = pressureValidMask,
 					SentinelRegionIndex = State.SentinelRegionIndex,
-					AtmosphereLow = AtmosphereLow,
-					MaxPressureRange = MaxPressureRange
+					AtmosphereLow = AtmosphereLow
 				};
 
-				lastPressureJob = job.Schedule(PressurePixelBuffer.Length, 128, dependency);
+				var blurH = new BlurScalarHorizontalJob
+				{
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+					InValues = pressureScalarA,
+					ValidMask = pressureValidMask,
+					OutValues = pressureScalarB,
+					MapWidth = State.MapWidth,
+					SentinelRegionIndex = State.SentinelRegionIndex
+				};
+
+				var blurV = new BlurScalarVerticalJob
+				{
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+					InValues = pressureScalarB,
+					ValidMask = pressureValidMask,
+					OutValues = pressureScalarA,
+					MapWidth = State.MapWidth,
+					MapHeight = State.MapHeight,
+					SentinelRegionIndex = State.SentinelRegionIndex
+				};
+
+				var lutJob = new ApplyPressureLUTJob
+				{
+					SmoothedPressure = pressureScalarA,
+					ValidMask = pressureValidMask,
+					ColorLookupTable = PressureLUT,
+					OutPixels = PressurePixelBuffer,
+					AtmosphereLow = AtmosphereLow,
+					MaxPressureRange = MaxPressureRange,
+					UnifiedAlpha = 118
+				};
+
+				var h1 = extractJob.Schedule(requiredSize, 128, dependency);
+				var h2 = blurH.Schedule(requiredSize, 128, h1);
+				var h3 = blurV.Schedule(requiredSize, 128, h2);
+				lastPressureJob = lutJob.Schedule(requiredSize, 128, h3);
 				combined = JobHandle.CombineDependencies(combined, lastPressureJob);
 			}
 
 			if (DangerVisualsRequested && manager.Metabolism?.CellDangerLevels.IsCreated == true)
 			{
-				int requiredSize = State.MapWidth * State.MapHeight;
 				if (!DangerPixelBuffer.IsCreated || DangerPixelBuffer.Length != requiredSize)
 				{
 					if (DangerPixelBuffer.IsCreated) DangerPixelBuffer.Dispose();
@@ -170,29 +264,65 @@ namespace SolarWeb.Pneuma.Simulation.UI
 
 			if (SpectrographVisualsRequested && SelectedGasId >= 0)
 			{
-				int requiredSize = State.MapWidth * State.MapHeight;
 				if (!SpectrographPixelBuffer.IsCreated || SpectrographPixelBuffer.Length != requiredSize)
 				{
 					if (SpectrographPixelBuffer.IsCreated) SpectrographPixelBuffer.Dispose();
 					SpectrographPixelBuffer = new NativeArray<Color32>(requiredSize, Allocator.Persistent);
 				}
+				EnsureScalarBuffers(requiredSize, ref spectroScalarA, ref spectroScalarB, ref spectroValidMask);
 
-				var job = new UpdateSpectrographTexture
+				var extractJob = new ExtractSpectrographFieldJob
 				{
 					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
 					MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
-					ColorLookupTable = SpectrographLUT,
-					OutPixels = SpectrographPixelBuffer,
+					OutFraction = spectroScalarA,
+					OutValidMask = spectroValidMask,
 					SelectedGasId = SelectedGasId,
 					Stride = State.RegionStride,
 					SentinelRegionIndex = State.SentinelRegionIndex
 				};
 
-				lastSpectrographJob = job.Schedule(SpectrographPixelBuffer.Length, 128, dependency);
+				var blurH = new BlurScalarHorizontalJob
+				{
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+					InValues = spectroScalarA,
+					ValidMask = spectroValidMask,
+					OutValues = spectroScalarB,
+					MapWidth = State.MapWidth,
+					SentinelRegionIndex = State.SentinelRegionIndex
+				};
+
+				var blurV = new BlurScalarVerticalJob
+				{
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+					InValues = spectroScalarB,
+					ValidMask = spectroValidMask,
+					OutValues = spectroScalarA,
+					MapWidth = State.MapWidth,
+					MapHeight = State.MapHeight,
+					SentinelRegionIndex = State.SentinelRegionIndex
+				};
+
+				var lutJob = new ApplySpectrographLUTJob
+				{
+					SmoothedFraction = spectroScalarA,
+					ValidMask = spectroValidMask,
+					ColorLookupTable = SpectrographLUT,
+					OutPixels = SpectrographPixelBuffer
+				};
+
+				var h1 = extractJob.Schedule(requiredSize, 128, dependency);
+				var h2 = blurH.Schedule(requiredSize, 128, h1);
+				var h3 = blurV.Schedule(requiredSize, 128, h2);
+				lastSpectrographJob = lutJob.Schedule(requiredSize, 128, h3);
 				combined = JobHandle.CombineDependencies(combined, lastSpectrographJob);
 			}
 
-			if (FlowVisualsRequested)
+			// Always-on high-flux decompression arrows (100k µmol threshold when overlay is off)
+			bool runFlowArrows = FlowVisualsRequested || VFXVisualsRequested;
+			if (runFlowArrows)
 			{
 				FlowArrows.Clear();
 				var job = new UpdateFlowArrows
@@ -232,12 +362,103 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					SentinelRegionIndex = State.SentinelRegionIndex,
 					SentinelCellVolume = Grid.AtmosphereGrid.DefaultCellVolume,
 					SentinelCellIndex = State.SentinelCellIndex,
-					VisibilityThresholdUMol = 5000f,
+					VisibilityThresholdUMol = 100000f,
 					MinPermeabilityThreshold = 0.0001f
 				};
 
 				lastFlowJob = job.Schedule(dependency);
 				combined = JobHandle.CombineDependencies(combined, lastFlowJob);
+			}
+
+			// Cell-diffused interior flow field for Pressure Overlay streamlines & staggered chevrons
+			if (FlowVisualsRequested)
+			{
+				EnsureFlowFieldBuffers(requiredSize);
+				FlowFieldCells.Clear();
+				FlowFieldChevrons.Clear();
+
+				var splatJob = new SplatFlowFieldJob
+				{
+					FaceRegionA = State.RegionFaceBuffer.FaceRegionA,
+					FaceRegionB = State.RegionFaceBuffer.FaceRegionB,
+					FaceType = State.RegionFaceBuffer.FaceType,
+					FaceGasPermeability = State.RegionFaceBuffer.FaceGasPermeability,
+					FaceGasFlux = State.RegionFaceBuffer.FaceGasFlux,
+					RegionFaceToCellOffsets = State.RegionFaceBuffer.RegionFaceToCellOffsets,
+					RegionFaceToCellCounts = State.RegionFaceBuffer.RegionFaceToCellCounts,
+					RegionFaceToCellSimA = State.RegionFaceBuffer.RegionFaceToCellSimA,
+					RegionFaceToCellSimB = State.RegionFaceBuffer.RegionFaceToCellSimB,
+					FaceDirection = State.RegionFaceBuffer.FaceDirection,
+					SimToWorldIndex = State.GridLookups.SimToWorldIndex,
+					GasOverlayColor = manager.GasRegistry.GasData.OverlayColor,
+
+					DynFaceRegionA = State.DynamicFaces.RegionA.AsArray(),
+					DynFaceRegionB = State.DynamicFaces.RegionB.AsArray(),
+					DynFaceType = State.DynamicFaces.Type.AsArray(),
+					DynFaceGasPermeability = State.DynamicFaces.GasPermeability.AsArray(),
+					DynFaceGasFlux = State.DynamicFaces.GasFlux.AsArray(),
+					DynFaceSourceEdge = State.DynamicFaces.SourceEdge.AsArray(),
+					CellFaceDirection = State.GridLookups.CellFaceDirection,
+					CellFaceCellA = State.GridLookups.CellFaceCellA,
+					CellFaceCellB = State.GridLookups.CellFaceCellB,
+
+					RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+
+					OutVel = flowVelA,
+					OutColorWeighted = flowColorA,
+					OutWeight = flowWeightA,
+
+					FaceStride = State.RegionFaceBuffer.FaceStride,
+					GasCount = State.GasCount,
+					MapWidth = State.MapWidth,
+					MapHeight = State.MapHeight,
+					SentinelRegionIndex = State.SentinelRegionIndex,
+					SentinelCellVolume = Grid.AtmosphereGrid.DefaultCellVolume,
+					SentinelCellIndex = State.SentinelCellIndex,
+					VisibilityThresholdUMol = 5000f,
+					MinPermeabilityThreshold = 0.0001f
+				};
+
+				var h = splatJob.Schedule(dependency);
+
+				// 4 ping-pong passes diffuse boundary flux smoothly ~4-5 cells into room interiors
+				for (int pass = 0; pass < 4; pass++)
+				{
+					bool aToB = (pass % 2) == 0;
+					var diffJob = new DiffuseFlowFieldJob
+					{
+						WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+						RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
+						InVel = aToB ? flowVelA : flowVelB,
+						InColorWeighted = aToB ? flowColorA : flowColorB,
+						InWeight = aToB ? flowWeightA : flowWeightB,
+						OutVel = aToB ? flowVelB : flowVelA,
+						OutColorWeighted = aToB ? flowColorB : flowColorA,
+						OutWeight = aToB ? flowWeightB : flowWeightA,
+						MapWidth = State.MapWidth,
+						MapHeight = State.MapHeight,
+						SentinelRegionIndex = State.SentinelRegionIndex
+					};
+					h = diffJob.Schedule(requiredSize, 128, h);
+				}
+
+				// After 4 passes (0:A->B, 1:B->A, 2:A->B, 3:B->A), final diffused result is in A
+				var gatherJob = new GatherFlowFieldSamplesJob
+				{
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					FlowVel = flowVelA,
+					FlowColorWeighted = flowColorA,
+					FlowWeight = flowWeightA,
+					OutFlowCells = FlowFieldCells,
+					OutFlowChevrons = FlowFieldChevrons,
+					MapWidth = State.MapWidth,
+					MapHeight = State.MapHeight,
+					MinCellFluxUMol = 1200f,
+					MinChevronFluxUMol = 2200f
+				};
+
+				lastFlowFieldJob = gatherJob.Schedule(h);
+				combined = JobHandle.CombineDependencies(combined, lastFlowFieldJob);
 			}
 
 			if (VFXVisualsRequested)
@@ -282,7 +503,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					ActiveRegionIndices = State.RegionStates.ActiveIndices.AsArray(),
 					MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
 					TotalUMoles = State.RegionGasComposition.TotalUMoles,
-					GasOverlayColor = manager.GasRegistry.GasData.OverlayColor,
+					GasInGameColor = manager.GasRegistry.GasData.InGameColor,
 					GasMolarMass = manager.GasRegistry.GasData.MolarMass,
 					RegionMinX = State.RegionStates.MinX,
 					RegionMaxX = State.RegionStates.MaxX,
@@ -333,7 +554,8 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		{
 			if (PressureVisualsRequested) { lastPressureJob.Complete(); IsPressureDataReady = true; }
 			if (DangerVisualsRequested) { lastDangerJob.Complete(); IsDangerDataReady = true; }
-			if (FlowVisualsRequested) { lastFlowJob.Complete(); IsFlowDataReady = true; }
+			if (FlowVisualsRequested || VFXVisualsRequested) { lastFlowJob.Complete(); IsFlowDataReady = true; }
+			if (FlowVisualsRequested) { lastFlowFieldJob.Complete(); IsFlowFieldDataReady = true; }
 			if (SpectrographVisualsRequested) { lastSpectrographJob.Complete(); IsSpectrographDataReady = true; }
 			if (VFXVisualsRequested) { lastVFXJob.Complete(); IsVFXDataReady = true; }
 		}
@@ -347,10 +569,26 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			if (DangerLUT.IsCreated) DangerLUT.Dispose();
 			if (SpectrographLUT.IsCreated) SpectrographLUT.Dispose();
 			if (FlowArrows.IsCreated) FlowArrows.Dispose();
+			if (FlowFieldCells.IsCreated) FlowFieldCells.Dispose();
+			if (FlowFieldChevrons.IsCreated) FlowFieldChevrons.Dispose();
 			if (StressPoints.IsCreated) StressPoints.Dispose();
 			if (ThermalPoints.IsCreated) ThermalPoints.Dispose();
 			if (AmbientGasPoints.IsCreated) AmbientGasPoints.Dispose();
 			if (PhaseChangePoints.IsCreated) PhaseChangePoints.Dispose();
+
+			if (pressureScalarA.IsCreated) pressureScalarA.Dispose();
+			if (pressureScalarB.IsCreated) pressureScalarB.Dispose();
+			if (pressureValidMask.IsCreated) pressureValidMask.Dispose();
+			if (spectroScalarA.IsCreated) spectroScalarA.Dispose();
+			if (spectroScalarB.IsCreated) spectroScalarB.Dispose();
+			if (spectroValidMask.IsCreated) spectroValidMask.Dispose();
+
+			if (flowVelA.IsCreated) flowVelA.Dispose();
+			if (flowVelB.IsCreated) flowVelB.Dispose();
+			if (flowColorA.IsCreated) flowColorA.Dispose();
+			if (flowColorB.IsCreated) flowColorB.Dispose();
+			if (flowWeightA.IsCreated) flowWeightA.Dispose();
+			if (flowWeightB.IsCreated) flowWeightB.Dispose();
 		}
 	}
 }

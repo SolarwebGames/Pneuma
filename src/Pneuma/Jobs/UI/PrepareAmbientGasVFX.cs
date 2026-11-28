@@ -13,7 +13,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
     [ReadOnly] public NativeArray<float> MolarFractions; // Stride * GasCount
     [ReadOnly] public NativeArray<long> TotalUMoles;
-    [ReadOnly] public NativeArray<float3> GasOverlayColor;
+    [ReadOnly] public NativeArray<float4> GasInGameColor;
     [ReadOnly] public NativeArray<float> GasMolarMass;
     [ReadOnly] public NativeArray<int> RegionMinX;
     [ReadOnly] public NativeArray<int> RegionMaxX;
@@ -33,39 +33,52 @@ namespace SolarWeb.Pneuma.Jobs.UI
       {
         int rIdx = ActiveRegionIndices[i];
         float totalMoles = TotalUMoles[rIdx] / 1e6f;
-        if (totalMoles < 1.0f) continue; // Vacuum or near-vacuum
+        if (totalMoles < VisibilityThresholdMoles) continue; // Vacuum or near-vacuum
 
-        float maxFrac = -1f;
-        int maxGasIdx = -1;
+        float bestWeight = 0f;
+        int bestGasIdx = -1;
+        float bestFrac = 0f;
 
         for (int g = 0; g < GasCount; g++)
         {
+          float alpha = GasInGameColor[g].w;
+          if (alpha <= 0.01f) continue; // Invisible in-world gas (e.g. N2, O2, H2, He)
+
           float frac = MolarFractions[g * RegionStride + rIdx];
-          if (frac > maxFrac)
+          float weight = frac * alpha;
+          if (weight > bestWeight)
           {
-            maxFrac = frac;
-            maxGasIdx = g;
+            bestWeight = weight;
+            bestGasIdx = g;
+            bestFrac = frac;
           }
         }
 
-        if (maxGasIdx == -1) continue;
+        // Skip regions containing only invisible air or trace amounts of tinted gases
+        if (bestGasIdx == -1 || bestWeight < 0.005f) continue;
 
-        // Only emit if it's significant or not just standard air
-        // (Actually, let's always emit if total moles are high enough, but scale intensity)
+        float4 color = GasInGameColor[bestGasIdx];
+        float molarMass = GasMolarMass[bestGasIdx];
 
-        float3 color = GasOverlayColor[maxGasIdx];
-        float molarMass = GasMolarMass[maxGasIdx];
+        int minX = RegionMinX[rIdx];
+        int maxX = RegionMaxX[rIdx];
+        int minZ = RegionMinZ[rIdx];
+        int maxZ = RegionMaxZ[rIdx];
 
-        float centerX = (RegionMinX[rIdx] + RegionMaxX[rIdx] + 1) * 0.5f;
-        float centerZ = (RegionMinZ[rIdx] + RegionMaxZ[rIdx] + 1) * 0.5f;
+        float centerX = (minX + maxX + 1) * 0.5f;
+        float centerZ = (minZ + maxZ + 1) * 0.5f;
+        float halfX = math.max(0.5f, (maxX - minX + 1) * 0.5f);
+        float halfZ = math.max(0.5f, (maxZ - minZ + 1) * 0.5f);
 
-        // Intensity based on total moles and potentially fraction
-        float intensity = math.saturate(totalMoles / 100f); // 100 moles per cell approx standard
+        float pressureFactor = math.saturate(totalMoles / 100f);
+        float concentrationFactor = math.saturate(bestFrac * 3.5f);
+        float intensity = pressureFactor * concentrationFactor;
 
         OutAmbientPoints.Add(new AmbientGasPointData
         {
           Position = new float3(centerX, 0, centerZ),
           Color = color,
+          HalfExtents = new float2(halfX, halfZ),
           Intensity = intensity,
           MolarMass = molarMass
         });
