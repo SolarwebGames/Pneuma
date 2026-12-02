@@ -47,6 +47,7 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     /// <summary>Furthest one step's latent heat of fusion may move a region's temperature, as for evaporation.</summary>
     private const float MaxFusionDeltaTPerTick = 2f;
     [ReadOnly] public NativeArray<float> Solubility;   // [gas] mol per kg solvent; 0 = not a solute
+    [ReadOnly] public NativeArray<float> HenrySolubility; // [gas] mol/(kg·kPa); > 0 excluded from solvent
     [ReadOnly] public NativeArray<float> MolarMass;    // [gas] g/mol, for the solvent's mass
 
     // Stride-based indexing: [gasId * RegionStride + regionIdx]
@@ -83,7 +84,7 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       {
         for (int g = 0; g < GasCount; g++)
         {
-          if (Solubility[g] > 0f) continue;
+          if (Solubility[g] > 0f || (HenrySolubility.IsCreated && HenrySolubility[g] > 0f)) continue;
           long l = LiquidUMoles[(g * RegionStride) + simIdx];
           if (l > 0) solventKg += l * 1e-9 * MolarMass[g]; // umol * g/mol -> kg
         }

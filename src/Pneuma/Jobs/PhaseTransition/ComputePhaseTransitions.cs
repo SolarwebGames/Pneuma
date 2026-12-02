@@ -34,6 +34,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     [ReadOnly] public NativeArray<float> AntoineA;
     [ReadOnly] public NativeArray<float> AntoineB;
     [ReadOnly] public NativeArray<float> AntoineC;
+    [ReadOnly] public NativeArray<float> Solubility;      // [gas] solid solute; optional
+    [ReadOnly] public NativeArray<float> HenrySolubility; // [gas] aqueous Henry's law gas; optional
     [ReadOnly] public NativeArray<float> MolarHeatCapacityCv;        // [gas] vapor, J/mol/K
     [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity; // [gas] liquid, J/mol/K
     [ReadOnly] public NativeArray<float> MixtureMolarCp; // [regionIdx]
@@ -101,12 +103,30 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       // Raoult's law: a species evaporates from a mixed liquid (a brine, say) at its saturation
       // pressure scaled by its share of the liquid. Counts every liquid, dissolved solutes too.
       double totalLiquid = -1.0;
+      int hasSolvent = -1; // -1 = uncomputed, 0 = no, 1 = yes
       int loopCount = AntoineGasIndices.IsCreated ? AntoineGasCount : GasCount;
       for (int iter = 0; iter < loopCount; iter++)
       {
         int g = AntoineGasIndices.IsCreated ? AntoineGasIndices[iter] : iter;
         float A = AntoineA[g];
         if (A == 0f) continue; // not condensable
+
+        // Aqueous gases (HenrySolubility > 0) are governed by Henry's law in ComputeGasDissolution
+        // whenever a liquid solvent is present, rather than pure-liquid Antoine vapor pressure.
+        if (HenrySolubility.IsCreated && HenrySolubility[g] > 0f)
+        {
+          if (hasSolvent < 0)
+          {
+            hasSolvent = 0;
+            for (int lg = 0; lg < GasCount; lg++)
+            {
+              if (HenrySolubility[lg] > 0f) continue;
+              if (Solubility.IsCreated && Solubility[lg] > 0f) continue;
+              if (LiquidUMoles[(lg * RegionStride) + simIdx] > 0) { hasSolvent = 1; break; }
+            }
+          }
+          if (hasSolvent == 1) continue;
+        }
 
         float B = AntoineB[g];
         float C = AntoineC[g];

@@ -84,6 +84,7 @@ namespace SolarWeb.Pneuma.Gas
         LiquidMolarVolume = new NativeArray<float>(GasCount, Allocator.Persistent),
         EnthalpyOfFusion = new NativeArray<float>(GasCount, Allocator.Persistent),
         Solubility = new NativeArray<float>(GasCount, Allocator.Persistent),
+        HenrySolubility = new NativeArray<float>(GasCount, Allocator.Persistent),
         ReferenceViscosity_uPas = new NativeArray<float>(GasCount, Allocator.Persistent),
         SutherlandConstant_K = new NativeArray<float>(GasCount, Allocator.Persistent),
         ThermalConductivity_WmK = new NativeArray<float>(GasCount, Allocator.Persistent),
@@ -133,6 +134,7 @@ namespace SolarWeb.Pneuma.Gas
         GasData.LiquidMolarVolume[i] = SolarWeb.Pneuma.MathA.LiquidMath.LiquidMolarVolume(
             gas.Properties.LiquidMolarVolume_m3, gas.Properties.MolarMass);
         GasData.Solubility[i] = System.Math.Max(0f, gas.Properties.SolubilityMolPerKgSolvent);
+        GasData.HenrySolubility[i] = System.Math.Max(0f, gas.Properties.HenrySolubilityMolPerKgAtm) / 101.325f;
         GasData.EnthalpyOfFusion[i] = System.Math.Max(0f, gas.Properties.EnthalpyOfFusion_Jmol);
         GasData.ReferenceViscosity_uPas[i] = gas.Properties.ReferenceViscosity_uPas;
         GasData.SutherlandConstant_K[i] = gas.Properties.SutherlandConstant_K;
@@ -192,7 +194,7 @@ namespace SolarWeb.Pneuma.Gas
       {
         bool canTransition = GasData.AntoineA[i] != 0f;
         bool hasCondensedPhase = GasData.MeltingPoint_K[i] > 0f;
-        bool dissolves = GasData.Solubility[i] > 0f;
+        bool dissolves = GasData.Solubility[i] > 0f || GasData.HenrySolubility[i] > 0f;
         if (canTransition || hasCondensedPhase || dissolves) tempCondensable.Add(i);
       }
       GasData.CondensableGasCount = tempCondensable.Count;
@@ -203,11 +205,13 @@ namespace SolarWeb.Pneuma.Gas
 
       var tempAntoine = new List<int>();
       bool hasSolutes = false;
+      bool hasHenryGases = false;
       float minAit = float.MaxValue;
       for (int i = 0; i < GasCount; i++)
       {
         if (GasData.AntoineA[i] != 0f) tempAntoine.Add(i);
         if (GasData.Solubility[i] > 0f) hasSolutes = true;
+        if (GasData.HenrySolubility[i] > 0f) hasHenryGases = true;
         float ait = GasData.AutoIgnitionTemperature[i];
         if (ait > 0f && GasData.OxidizingPotency[i] <= 0.5f && ait < minAit) minAit = ait;
       }
@@ -217,6 +221,7 @@ namespace SolarWeb.Pneuma.Gas
       for (int i = 0; i < tempAntoine.Count; i++)
         GasData.AntoineGasIndices[i] = tempAntoine[i];
       GasData.HasSolutes = hasSolutes;
+      GasData.HasHenryGases = hasHenryGases;
       GasData.MinAutoIgnitionTemperature = minAit;
 
       // Final pass to resolve oxides correctly using the gas dictionary
@@ -319,6 +324,7 @@ namespace SolarWeb.Pneuma.Gas
       GasData.LiquidMolarVolume.SafeDispose();
       GasData.EnthalpyOfFusion.SafeDispose();
       GasData.Solubility.SafeDispose();
+      GasData.HenrySolubility.SafeDispose();
       GasData.ReferenceViscosity_uPas.SafeDispose();
       GasData.SutherlandConstant_K.SafeDispose();
       GasData.ThermalConductivity_WmK.SafeDispose();

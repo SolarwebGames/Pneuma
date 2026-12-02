@@ -132,6 +132,14 @@ namespace SolarWeb.Pneuma.Gas
     /// </summary>
     public float SolubilityMolPerKgSolvent;
 
+    /// <summary>
+    /// Henry's law aqueous solubility [mol per kg of solvent per atm], e.g. 31.0 for NH3 in water
+    /// at 20 °C. Nonzero marks a gas that dissolves into non-solute liquid solvent in proportion
+    /// to its partial pressure (C_eq = H * P_gas) and outgasses when depressurized or when the
+    /// solvent disappears.
+    /// </summary>
+    public float HenrySolubilityMolPerKgAtm;
+
     // --- Derived properties ---
     public int AtomCount;
     public float MolarMass;

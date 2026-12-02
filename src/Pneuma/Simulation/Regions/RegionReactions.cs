@@ -68,6 +68,8 @@ namespace SolarWeb.Pneuma.Simulation
         AntoineA = manager.GasRegistry.GasData.AntoineA,
         AntoineB = manager.GasRegistry.GasData.AntoineB,
         AntoineC = manager.GasRegistry.GasData.AntoineC,
+        Solubility = manager.GasRegistry.GasData.Solubility,
+        HenrySolubility = manager.GasRegistry.GasData.HenrySolubility,
         MolarHeatCapacityCv = manager.GasRegistry.GasData.MolarHeatCapacityCv,
         CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
@@ -102,6 +104,7 @@ namespace SolarWeb.Pneuma.Simulation
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
         CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         Solubility = manager.GasRegistry.GasData.Solubility,
+        HenrySolubility = manager.GasRegistry.GasData.HenrySolubility,
         MolarMass = manager.GasRegistry.GasData.MolarMass,
         LiquidUMoles = State.LiquidComposition.uMoles,
         SolidUMoles = State.SolidComposition.uMoles,
@@ -116,7 +119,31 @@ namespace SolarWeb.Pneuma.Simulation
       };
 
       var handle = job.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
-      return AtmosphereManager.CompleteIfNeeded(handle);
+      handle = AtmosphereManager.CompleteIfNeeded(handle);
+
+      if (manager.GasRegistry.GasData.HasHenryGases)
+      {
+        var dissolveJob = new ComputeGasDissolution
+        {
+          ActiveRegionIndices = State.RegionStates.ActiveIndices.AsDeferredJobArray(),
+          TotalUMoles = State.RegionGasComposition.TotalUMoles,
+          PressureKpa = State.RegionGasComposition.PressureKpa,
+          Solubility = manager.GasRegistry.GasData.Solubility,
+          HenrySolubility = manager.GasRegistry.GasData.HenrySolubility,
+          MolarMass = manager.GasRegistry.GasData.MolarMass,
+          GasUMoles = State.RegionGasComposition.uMoles,
+          LiquidUMoles = State.LiquidComposition.uMoles,
+          GasCount = State.GasCount,
+          RegionStride = State.RegionStride,
+          SentinelIndex = State.SentinelRegionIndex,
+          TimeStep = timeStep,
+          DissolutionRate = 1.0f,
+        };
+        handle = dissolveJob.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, handle);
+        handle = AtmosphereManager.CompleteIfNeeded(handle);
+      }
+
+      return handle;
     }
 
     public JobHandle DoDetectIgnition(JobHandle dependency = default)

@@ -41,6 +41,8 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> EnthalpyOfFusion;
     /// <summary>Solubility, mol per kg of solvent; nonzero marks a solute. See GasProperties.SolubilityMolPerKgSolvent.</summary>
     [ReadOnly] public NativeArray<float> Solubility;
+    /// <summary>Henry's law solubility, mol / (kg solvent · kPa); nonzero marks a gas that dissolves in liquid solvent.</summary>
+    [ReadOnly] public NativeArray<float> HenrySolubility;
     [ReadOnly] public NativeArray<float> S_Constants;
 
     // Transport properties (at 273.15 K reference, temperature-corrected at runtime)
@@ -71,6 +73,7 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<int> AntoineGasIndices;
     public int AntoineGasCount;
     public bool HasSolutes;
+    public bool HasHenryGases;
     public float MinAutoIgnitionTemperature;
 
     public bool IsCreated => MolarMass.IsCreated;
