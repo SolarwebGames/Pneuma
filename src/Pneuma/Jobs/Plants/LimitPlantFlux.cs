@@ -38,6 +38,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<int> OutputGasIds;
     [ReadOnly] public NativeArray<float> OutputMolarRatios;
     [ReadOnly] public NativeArray<bool> OutputIsRoot;
+    /// <summary>Optional: transpired outputs are not consumed by respiration.</summary>
+    [ReadOnly] public NativeArray<bool> OutputIsTranspired;
     [ReadOnly] public NativeArray<int> OutputCounts;
 
     [ReadOnly] public NativeArray<int> GroupProfileIdx;
@@ -156,6 +158,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         // Respiration consumes the products, through the leaves only (see AccumulatePlantFlux).
         gasId = OutputGasIds[slot];
         if (gasId < 0 || OutputIsRoot[slot]) return false;
+        if (OutputIsTranspired.IsCreated && OutputIsTranspired[slot]) return false;
         targetReg = leafReg;
         ratio = OutputMolarRatios[slot];
       }

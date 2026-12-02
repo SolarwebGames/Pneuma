@@ -39,6 +39,15 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     /// <summary>Liquid per region. Consumption draws on it before the gas, as roots take up water.</summary>
     [NativeDisableParallelForRestriction] public NativeArray<long> RegionLiquidUMoles;
 
+    /// <summary>
+    /// Per gas, 1 for transpired outputs (water). Those land as liquid on the leaf region — water at
+    /// the leaf surface — and ComputePhaseTransitions evaporates them toward saturation, charging the
+    /// latent heat to the room. Emitting them straight into the gas skipped that charge, and once the
+    /// air saturated the condensing surplus released latent heat that had never been paid: a sealed
+    /// greenhouse heated by ~44 kJ per mole transpired (22 C to 46 C in a day). Optional.
+    /// </summary>
+    [ReadOnly] public NativeArray<byte> TranspiredGasMask;
+
     public void Execute(int gasId)
     {
       int baseIdx = gasId * RegionStride;
@@ -61,6 +70,13 @@ namespace SolarWeb.Pneuma.Jobs.Plants
           long take = math.min(liquid, -flux);
           RegionLiquidUMoles[idx] = liquid - take;
           flux += take;
+        }
+
+        if (flux > 0 && RegionLiquidUMoles.IsCreated && TranspiredGasMask.IsCreated
+            && gasId < TranspiredGasMask.Length && TranspiredGasMask[gasId] != 0)
+        {
+          RegionLiquidUMoles[idx] += flux;
+          continue;
         }
 
         RegionUMoles[idx] = math.max(0, RegionUMoles[idx] + flux);

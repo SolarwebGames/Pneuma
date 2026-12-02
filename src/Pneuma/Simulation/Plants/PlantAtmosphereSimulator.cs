@@ -71,6 +71,9 @@ namespace SolarWeb.Pneuma.Simulation
         GroupSumGrowthFertile = population.SumGrowthFertile.IsCreated ? population.SumGrowthFertile.AsArray() : default,
         GroupSumGrowthFixed = population.SumGrowthFixed.IsCreated ? population.SumGrowthFixed.AsArray() : default,
         StarvationThreshold = registry.StarvationThreshold,
+        SaltThresholdMolality = registry.SaltThresholdMolality,
+        SaltSlopePerMolality = registry.SaltSlopePerMolality,
+        SaltBurnDamagePerTick = registry.SaltBurnDamagePerTick,
 
         GroupEfficiency = plantStates.Efficiency.AsArray(),
         GroupChemicalStress = plantStates.ChemicalStress.AsArray(),
@@ -82,6 +85,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionPressureKpa = state.RegionGasComposition.PressureKpa,
         RegionLiquidUMoles = state.LiquidComposition.uMoles,
         GasSolubility = gasData.Solubility,
+        GasHenrySolubility = gasData.HenrySolubility,
         GasMolarMass = gasData.MolarMass
       };
 
@@ -103,6 +107,7 @@ namespace SolarWeb.Pneuma.Simulation
         OutputGasIds = registry.OutputGasIds,
         OutputMolarRatios = registry.OutputMolarRatios,
         OutputIsRoot = registry.OutputIsRoot,
+        OutputIsTranspired = registry.OutputIsTranspired,
         OutputCounts = registry.OutputCounts,
 
         GroupProfileIdx = population.ProfileIdx.AsArray(),
@@ -137,6 +142,7 @@ namespace SolarWeb.Pneuma.Simulation
           OutputGasIds = registry.OutputGasIds,
           OutputMolarRatios = registry.OutputMolarRatios,
           OutputIsRoot = registry.OutputIsRoot,
+          OutputIsTranspired = registry.OutputIsTranspired,
           OutputCounts = registry.OutputCounts,
 
           GroupProfileIdx = population.ProfileIdx.AsArray(),
@@ -165,6 +171,7 @@ namespace SolarWeb.Pneuma.Simulation
           OutputGasIds = registry.OutputGasIds,
           OutputMolarRatios = registry.OutputMolarRatios,
           OutputIsRoot = registry.OutputIsRoot,
+          OutputIsTranspired = registry.OutputIsTranspired,
           OutputCounts = registry.OutputCounts,
 
           GroupProfileIdx = population.ProfileIdx.AsArray(),
@@ -186,7 +193,8 @@ namespace SolarWeb.Pneuma.Simulation
 
         PlantNetFlux = state.RegionGasComposition.PlantNetFlux,
         RegionUMoles = state.RegionGasComposition.uMoles,
-        RegionLiquidUMoles = state.LiquidComposition.uMoles
+        RegionLiquidUMoles = state.LiquidComposition.uMoles,
+        TranspiredGasMask = registry.TranspiredGasMask
       };
 
       return applyJob.ScheduleOrRun(state.GasCount, math.max(1, state.GasCount / 8), accHandle);

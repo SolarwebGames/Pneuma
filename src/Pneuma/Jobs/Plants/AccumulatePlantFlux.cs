@@ -21,6 +21,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<int> OutputGasIds;
     [ReadOnly] public NativeArray<float> OutputMolarRatios;
     [ReadOnly] public NativeArray<bool> OutputIsRoot;
+    /// <summary>Optional: transpired outputs are skipped while respiring rather than reversed.</summary>
+    [ReadOnly] public NativeArray<bool> OutputIsTranspired;
     [ReadOnly] public NativeArray<int> OutputCounts;
 
     [ReadOnly] public NativeArray<int> GroupProfileIdx;
@@ -80,6 +82,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
           {
             bool isRoot = OutputIsRoot[slot];
             if (isRoot && (respiring || rootOutReg < 0)) continue;
+            if (respiring && OutputIsTranspired.IsCreated && OutputIsTranspired[slot]) continue;
 
             int targetReg = isRoot ? rootOutReg : leafReg;
             long flux = (long)math.round(fluxScale * OutputMolarRatios[slot]);
@@ -110,6 +113,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<int> OutputGasIds;
     [ReadOnly] public NativeArray<float> OutputMolarRatios;
     [ReadOnly] public NativeArray<bool> OutputIsRoot;
+    /// <summary>Optional: transpired outputs are skipped while respiring rather than reversed.</summary>
+    [ReadOnly] public NativeArray<bool> OutputIsTranspired;
     [ReadOnly] public NativeArray<int> OutputCounts;
 
     [ReadOnly] public NativeArray<int> GroupProfileIdx;
@@ -157,6 +162,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
           if (gasId < 0) continue;
           bool isRoot = OutputIsRoot[slot];
           if (isRoot && (respiring || rootOutReg < 0)) continue;
+          if (respiring && OutputIsTranspired.IsCreated && OutputIsTranspired[slot]) continue;
 
           int targetReg = isRoot ? rootOutReg : leafReg;
           long flux = (long)math.round(fluxScale * OutputMolarRatios[slot]);

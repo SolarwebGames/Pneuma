@@ -30,6 +30,18 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<int> OutputGasIds;
     public NativeArray<float> OutputMolarRatios;
     public NativeArray<bool> OutputIsRoot;
+    /// <summary>
+    /// Transpiration: an output emitted only while the group photosynthesises (water drawn up
+    /// through the roots and released from the leaves), never reversed by respiration.
+    /// </summary>
+    public NativeArray<bool> OutputIsTranspired;
+
+    /// <summary>
+    /// Per gas, 1 when any profile emits that gas as a transpired output (water). ApplyPlantFlux
+    /// deposits those outputs as liquid on the leaf region so the phase-transition step evaporates
+    /// them and charges the latent heat; built by <see cref="RebuildTranspiredGasMask"/>.
+    /// </summary>
+    public NativeArray<byte> TranspiredGasMask;
 
     /// <summary>Number of active input slots per profile.</summary>
     public NativeArray<int> InputCounts;
@@ -55,6 +67,24 @@ namespace SolarWeb.Pneuma.Grid
     /// any efficiency above zero grows at the fertility-scaled rate.</summary>
     public NativeArray<float> StarvationThreshold;
 
+    /// <summary>
+    /// Root-zone salinity response (Maas–Hoffman): total dissolved salt in the root line, in mol per
+    /// kg of solvent, up to which growth is unaffected. See <see cref="SaltSlopePerMolality"/>.
+    /// </summary>
+    public NativeArray<float> SaltThresholdMolality;
+
+    /// <summary>
+    /// Fractional growth lost per mol/kg of salt above <see cref="SaltThresholdMolality"/>; 0 disables
+    /// salinity effects. Growth reaches zero at threshold + 1/slope.
+    /// </summary>
+    public NativeArray<float> SaltSlopePerMolality;
+
+    /// <summary>
+    /// Root-burn damage per tick once the line is twice as salty as the zero-growth point, ramping
+    /// linearly from nothing at that point; reported through the group's chemical stress.
+    /// </summary>
+    public NativeArray<float> SaltBurnDamagePerTick;
+
     /// <summary>Per-profile effective Corrosiveness, indexed [profileIdx * GasCount + gasId].
     /// Gases scoring below hazardThreshold are zeroed so they contribute no chemical stress.</summary>
     public NativeArray<float> EffectiveCorrosiveness;
@@ -64,6 +94,24 @@ namespace SolarWeb.Pneuma.Grid
 
     public int ProfileCount;
     public int GasCount;
+
+    /// <summary>Recomputes <see cref="TranspiredGasMask"/> from the output slots. Call after populating them.</summary>
+    public void RebuildTranspiredGasMask(int gasCount)
+    {
+      TranspiredGasMask.SafeDispose();
+      TranspiredGasMask = new NativeArray<byte>(math.max(1, gasCount), Allocator.Persistent);
+      for (int p = 0; p < ProfileCount; p++)
+      {
+        int count = OutputCounts.IsCreated && p < OutputCounts.Length ? OutputCounts[p] : 0;
+        for (int i = 0; i < count; i++)
+        {
+          int slot = p * MaxReagentsPerProfile + i;
+          int gasId = OutputGasIds[slot];
+          if (OutputIsTranspired[slot] && gasId >= 0 && gasId < gasCount)
+            TranspiredGasMask[gasId] = 1;
+        }
+      }
+    }
 
     public void Initialize(int profileCount)
     {
@@ -77,6 +125,7 @@ namespace SolarWeb.Pneuma.Grid
       OutputGasIds.Resize(slots);
       OutputMolarRatios.Resize(slots);
       OutputIsRoot.Resize(slots);
+      OutputIsTranspired.Resize(slots);
       InputCounts.Resize(profileCount);
       OutputCounts.Resize(profileCount);
       RadiationAffinity.Resize(profileCount);
@@ -84,6 +133,9 @@ namespace SolarWeb.Pneuma.Grid
       ReactionRateUMolPerSecond.Resize(profileCount);
       RespirationFraction.Resize(profileCount);
       StarvationThreshold.Resize(profileCount);
+      SaltThresholdMolality.Resize(profileCount);
+      SaltSlopePerMolality.Resize(profileCount);
+      SaltBurnDamagePerTick.Resize(profileCount);
       // Mark all slots as unused (-1); NativeArray zero-initialises by default
       for (int i = 0; i < slots; i++) { InputGasIds[i] = -1; OutputGasIds[i] = -1; }
     }
@@ -98,6 +150,8 @@ namespace SolarWeb.Pneuma.Grid
       OutputGasIds.SafeDispose();
       OutputMolarRatios.SafeDispose();
       OutputIsRoot.SafeDispose();
+      OutputIsTranspired.SafeDispose();
+      TranspiredGasMask.SafeDispose();
       InputCounts.SafeDispose();
       OutputCounts.SafeDispose();
       RadiationAffinity.SafeDispose();
@@ -105,6 +159,9 @@ namespace SolarWeb.Pneuma.Grid
       ReactionRateUMolPerSecond.SafeDispose();
       RespirationFraction.SafeDispose();
       StarvationThreshold.SafeDispose();
+      SaltThresholdMolality.SafeDispose();
+      SaltSlopePerMolality.SafeDispose();
+      SaltBurnDamagePerTick.SafeDispose();
       EffectiveCorrosiveness.SafeDispose();
       EffectiveBioInterference.SafeDispose();
     }

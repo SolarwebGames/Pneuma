@@ -20,7 +20,7 @@ namespace SolarWeb.Pneuma.Tests
     private const int GasCount = 5;
     private const int Room = 0, Line = 1, Line2 = 2, Sentinel = 3, Stride = 4;
     private const int Slots = 4;
-    private const int ProfileCount = 3;
+    private const int ProfileCount = 4;
     private const float Dt = 4f / 60f;
     private const float Rate = 4300f;
     private const float Respiration = 0.15f;
@@ -28,6 +28,59 @@ namespace SolarWeb.Pneuma.Tests
     private const int Fertilized = 0; // CO2 + H2O(root) + optional KCl(root, +25%) -> O2
     private const int Rice = 1;       // CO2 + 2 H2O(root) + 0.5 N2(root) -> O2
     private const int Fungus = 2;     // O2 -> CO2, respiration reinforcing
+    private const int Transpiring = 3; // CO2 + 6 H2O(root) -> O2 + 5 H2O (transpired vapor)
+
+    [Test]
+    public void Transpiration_LiftsLineWaterIntoTheRoomAsVapor()
+    {
+      using var f = new Fixture();
+      f.Air(Room, co2: 1_000_000);
+      f.Solution(Line, kClMolPerKg: 0);
+      f.Group(Transpiring, Room, Line, growth: 4f, biomass: 0f);
+
+      var before = f.Copy();
+      float scale = f.Run()[0];
+
+      Assert.Greater(scale, 0f, "Precondition: photosynthesising");
+      Assert.AreEqual(-Math.Round(scale * 6f), f.LiquidDelta(before, H2O, Line), 2, "Roots draw fixation plus transpiration water");
+      Assert.AreEqual(Math.Round(scale * 5f), f.GasDelta(before, H2O, Room), 2, "Leaves release the transpired water as vapor");
+    }
+
+    [Test]
+    public void Transpiration_WithMask_LandsAsLiquidOnTheLeafRegion()
+    {
+      // Live wiring: transpired water reaches the room as liquid, so the phase-transition step
+      // evaporates it and charges the latent heat (emitting vapor directly created that heat).
+      using var f = new Fixture { TranspireAsLiquid = true };
+      f.Air(Room, co2: 1_000_000);
+      f.Solution(Line, kClMolPerKg: 0);
+      f.Group(Transpiring, Room, Line, growth: 4f, biomass: 0f);
+
+      var before = f.Copy();
+      float scale = f.Run()[0];
+
+      Assert.Greater(scale, 0f, "Precondition: photosynthesising");
+      Assert.AreEqual(Math.Round(scale * 5f), f.LiquidDelta(before, H2O, Room), 2, "Transpired water lands as liquid on the leaves");
+      Assert.AreEqual(0, f.GasDelta(before, H2O, Room), "and enters the air only by evaporating");
+      Assert.Greater(f.GasDelta(before, O2, Room), 0, "Non-transpired outputs are still gas");
+    }
+
+    [Test]
+    public void Transpiration_IsNotReversedByNightRespiration()
+    {
+      using var f = new Fixture();
+      f.Air(Room, co2: 1_000_000);
+      f.Gas(Room, H2O, 5_000_000);
+      f.Solution(Line, kClMolPerKg: 0);
+      f.Group(Transpiring, Room, Line, growth: 0f, biomass: 4f);
+
+      var before = f.Copy();
+      f.Run();
+
+      Assert.Less(f.GasDelta(before, O2, Room), 0, "Precondition: respiring");
+      Assert.AreEqual(0, f.GasDelta(before, H2O, Room), "Respiring plants must not pull water vapor back out of the room");
+      Assert.AreEqual(0, f.LiquidDelta(before, H2O, Line), "nor put water back into the line");
+    }
 
     // ------------------------------------------------------------------------------------
 
@@ -207,7 +260,7 @@ namespace SolarWeb.Pneuma.Tests
       // Registry
       private NativeArray<int> inIds, outIds, inCounts, outCounts;
       private NativeArray<float> inRatio, inMinPa, inBonus, outRatio;
-      private NativeArray<bool> inRoot, outRoot;
+      private NativeArray<bool> inRoot, outRoot, outTranspired;
       private NativeArray<float> radAffinity, chemTol, rate, resp, threshold, zerosPG, zerosG, solubility, molarMass;
 
       public Fixture()
@@ -223,6 +276,7 @@ namespace SolarWeb.Pneuma.Tests
         inRatio = Own(new NativeArray<float>(n, A)); inMinPa = Own(new NativeArray<float>(n, A));
         inBonus = Own(new NativeArray<float>(n, A)); outRatio = Own(new NativeArray<float>(n, A));
         inRoot = Own(new NativeArray<bool>(n, A)); outRoot = Own(new NativeArray<bool>(n, A));
+        outTranspired = Own(new NativeArray<bool>(n, A));
         inCounts = Own(new NativeArray<int>(ProfileCount, A)); outCounts = Own(new NativeArray<int>(ProfileCount, A));
         for (int i = 0; i < n; i++) { inIds[i] = -1; outIds[i] = -1; }
 
@@ -232,12 +286,14 @@ namespace SolarWeb.Pneuma.Tests
         Out(Rice, O2, 1f);
         In(Fungus, O2, 1f, 15000f, false);
         Out(Fungus, CO2, 1f);
+        In(Transpiring, CO2, 1f, 40f, false); In(Transpiring, H2O, 6f, 100f, true);
+        Out(Transpiring, O2, 1f); Out(Transpiring, H2O, 5f, transpired: true);
 
-        radAffinity = Own(new NativeArray<float>(new[] { -1f, -1f, -0.5f }, A));
+        radAffinity = Own(new NativeArray<float>(new[] { -1f, -1f, -0.5f, -1f }, A));
         chemTol = Own(new NativeArray<float>(ProfileCount, A));
-        rate = Own(new NativeArray<float>(new[] { Rate, Rate, Rate }, A));
-        resp = Own(new NativeArray<float>(new[] { Respiration, Respiration, -Respiration }, A));
-        threshold = Own(new NativeArray<float>(new[] { 0.25f, 0.25f, 0.25f }, A));
+        rate = Own(new NativeArray<float>(new[] { Rate, Rate, Rate, Rate }, A));
+        resp = Own(new NativeArray<float>(new[] { Respiration, Respiration, -Respiration, Respiration }, A));
+        threshold = Own(new NativeArray<float>(new[] { 0.25f, 0.25f, 0.25f, 0.25f }, A));
         zerosPG = Own(new NativeArray<float>(ProfileCount * GasCount, A));
         zerosG = Own(new NativeArray<float>(GasCount, A));
         solubility = Own(new NativeArray<float>(new[] { 0f, 0f, 4.6f, 0f, 0f }, A));
@@ -250,13 +306,16 @@ namespace SolarWeb.Pneuma.Tests
         inIds[slot] = gas; inRatio[slot] = ratio; inMinPa[slot] = minPa; inRoot[slot] = root; inBonus[slot] = bonus;
       }
 
-      private void Out(int p, int gas, float ratio)
+      private void Out(int p, int gas, float ratio, bool transpired = false)
       {
         int slot = p * Slots + outCounts[p]++;
-        outIds[slot] = gas; outRatio[slot] = ratio;
+        outIds[slot] = gas; outRatio[slot] = ratio; outTranspired[slot] = transpired;
       }
 
       private T Own<T>(T disposable) where T : IDisposable { owned.Add(disposable); return disposable; }
+
+      /// <summary>Pass ApplyPlantFlux a transpired-gas mask (H2O), as the live simulator does.</summary>
+      public bool TranspireAsLiquid;
 
       public void Gas(int region, int gas, long uMoles) => UMoles[gas * Stride + region] = uMoles;
       public void Pressure(int region, float kPa) => pressure[region] = kPa;
@@ -350,6 +409,7 @@ namespace SolarWeb.Pneuma.Tests
             InputGasIds = inIds, InputMolarRatios = inRatio, InputIsRoot = inRoot, InputGrowthBonus = inBonus,
             InputCounts = inCounts,
             OutputGasIds = outIds, OutputMolarRatios = outRatio, OutputIsRoot = outRoot, OutputCounts = outCounts,
+            OutputIsTranspired = outTranspired,
             GroupProfileIdx = profile, GroupLeafRegionIdx = leaf, GroupRootInRegionIdx = rIn,
             RegionUMoles = UMoles, RegionLiquidUMoles = Liquid,
             GroupFluxScale = flux, GroupEfficiency = eff, Demand = demand
@@ -360,17 +420,22 @@ namespace SolarWeb.Pneuma.Tests
             GroupCount = n, SentinelRegionIndex = Sentinel, RegionStride = Stride, MaxReagentsPerProfile = Slots,
             InputGasIds = inIds, InputMolarRatios = inRatio, InputIsRoot = inRoot, InputCounts = inCounts,
             OutputGasIds = outIds, OutputMolarRatios = outRatio, OutputIsRoot = outRoot, OutputCounts = outCounts,
+            OutputIsTranspired = outTranspired,
             GroupProfileIdx = profile, GroupLeafRegionIdx = leaf, GroupRootInRegionIdx = rIn, GroupRootOutRegionIdx = rOut,
             GroupFluxScale = flux, FluxAccumulator = netFlux
           };
           for (int g = 0; g < GasCount; g++) accumulate.Execute(g);
 
+          var mask = TranspireAsLiquid ? new NativeArray<byte>(GasCount, t) : default;
+          if (TranspireAsLiquid) mask[H2O] = 1;
           var apply = new ApplyPlantFlux
           {
             RegionStride = Stride, SentinelRegionIndex = Sentinel,
-            PlantNetFlux = netFlux, RegionUMoles = UMoles, RegionLiquidUMoles = Liquid
+            PlantNetFlux = netFlux, RegionUMoles = UMoles, RegionLiquidUMoles = Liquid,
+            TranspiredGasMask = mask
           };
           for (int g = 0; g < GasCount; g++) apply.Execute(g);
+          if (mask.IsCreated) mask.Dispose();
 
           Efficiency = eff.ToArray();
           return flux.ToArray();

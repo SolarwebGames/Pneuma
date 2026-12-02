@@ -48,6 +48,11 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     [ReadOnly] public NativeArray<float> GroupSumGrowthFixed;
     [ReadOnly] public NativeArray<float> StarvationThreshold; // [pIdx]
 
+    // --- Root-zone salinity (Maas–Hoffman), optional: [pIdx] ---
+    [ReadOnly] public NativeArray<float> SaltThresholdMolality;
+    [ReadOnly] public NativeArray<float> SaltSlopePerMolality;
+    [ReadOnly] public NativeArray<float> SaltBurnDamagePerTick;
+
     // --- Grid State ---
     [ReadOnly] public NativeArray<long> RegionUMoles;      // [gasId * RegionStride + regIdx]
     [ReadOnly] public NativeArray<long> RegionTotalUMoles;
@@ -55,14 +60,16 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     /// <summary>Liquid held per region; a root input present as liquid is available in full.</summary>
     [ReadOnly] public NativeArray<long> RegionLiquidUMoles;
     [ReadOnly] public NativeArray<float> GasSolubility; // [gas] nonzero marks a solute
+    [ReadOnly] public NativeArray<float> GasHenrySolubility; // [gas] nonzero marks a dissolved gas
     [ReadOnly] public NativeArray<float> GasMolarMass;  // [gas] g/mol
 
     /// <summary>
     /// Concentration of a dissolved root input (mol per kg of solvent) at which roots get all they
-    /// need. 5 mmol/kg is the order of potassium in a Hoagland nutrient solution; a line carrying
-    /// less supplies proportionally less.
+    /// need; a line carrying less supplies proportionally less. Real roots' high-affinity uptake
+    /// saturates well below 1 mM; 3 mmol/kg sits under a Hoagland-type solution's ~5–10 mM of each
+    /// macronutrient, so a correctly dosed line feeds fully with room for depletion between doses.
     /// </summary>
-    public const float RootSoluteSaturationMolality = 0.005f;
+    public const float RootSoluteSaturationMolality = 0.003f;
 
     // --- Outputs (SoA) ---
     [WriteOnly] public NativeArray<float> GroupEfficiency;
@@ -115,7 +122,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         else
         {
           rootInTotalMoles = GetTotalRegionUMoles(rootInReg);
-          ComputeRegionHazards(rootInReg, rootInTotalMoles, pIdx, out float rc, out float rb, out float rr);
+          ComputeRegionHazards(rootInReg, rootInTotalMoles, pIdx, out float rc, out float rb, out float rr, excludeRootInputs: true);
           chemStress += rc;
           bioInterference += rb;
           radStress += rr;
@@ -132,7 +139,7 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         else
         {
           long rootOutTotalMoles = GetTotalRegionUMoles(rootOutReg);
-          ComputeRegionHazards(rootOutReg, rootOutTotalMoles, pIdx, out float rc, out float rb, out float rr);
+          ComputeRegionHazards(rootOutReg, rootOutTotalMoles, pIdx, out float rc, out float rb, out float rr, excludeRootInputs: true);
           chemStress += rc;
           bioInterference += rb;
           radStress += rr;
@@ -187,11 +194,31 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       }
       efficiency *= boost;
 
+      // Root-zone salinity: an over-concentrated line (undiluted nutrient stock, say) costs growth
+      // above the profile's tolerance and burns roots past the point where growth reaches zero.
+      float saltBurn = 0f;
+      if (rootInReg >= 0 && SaltSlopePerMolality.IsCreated)
+      {
+        float slope = SaltSlopePerMolality[pIdx];
+        if (slope > 0f)
+        {
+          float salinity = SaltMolality(rootInReg);
+          float threshold = SaltThresholdMolality[pIdx];
+          if (salinity > threshold)
+          {
+            efficiency *= math.saturate(1f - slope * (salinity - threshold));
+            float zeroAt = threshold + 1f / slope;
+            if (salinity > zeroAt && SaltBurnDamagePerTick.IsCreated)
+              saltBurn = SaltBurnDamagePerTick[pIdx] * math.saturate((salinity - zeroAt) / zeroAt);
+          }
+        }
+      }
+
       // Radiotrophic boost
       if (radAffinity > 0f) efficiency *= (1f + radStress * radAffinity);
 
       GroupEfficiency[index] = efficiency;
-      GroupChemicalStress[index] = finalChemStress;
+      GroupChemicalStress[index] = finalChemStress + saltBurn;
       GroupRadiologicalStress[index] = finalRadStress;
 
       // 3. Prepare Flux Scale for Phase 2
@@ -241,7 +268,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     {
       if (isRoot && RegionLiquidUMoles.IsCreated && RegionLiquidUMoles[gasId * RegionStride + targetReg] > 0)
       {
-        bool solute = GasSolubility.IsCreated && GasSolubility[gasId] > 0f;
+        bool solute = (GasSolubility.IsCreated && GasSolubility[gasId] > 0f)
+            || (GasHenrySolubility.IsCreated && GasHenrySolubility[gasId] > 0f);
         if (!solute) return 1f;
         return math.saturate(Molality(gasId, targetReg) / RootSoluteSaturationMolality);
       }
@@ -255,13 +283,33 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       return math.saturate(partialPa / minPa);
     }
 
+    /// <summary>
+    /// Total dissolved salt in a region, mol per kg of solvent: every species with a solid
+    /// solubility (KCl, KNO3, ...). Dissolved gases are left out — they carry no osmotic load here.
+    /// </summary>
+    private float SaltMolality(int regIdx)
+    {
+      if (!RegionLiquidUMoles.IsCreated || !GasSolubility.IsCreated) return 0f;
+      double solventKg = 0, saltUMol = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        long l = RegionLiquidUMoles[g * RegionStride + regIdx];
+        if (l <= 0) continue;
+        if (GasSolubility[g] > 0f) saltUMol += l;
+        else if (!(GasHenrySolubility.IsCreated && GasHenrySolubility[g] > 0f)) solventKg += l * 1e-9 * GasMolarMass[g];
+      }
+      if (solventKg <= 1e-9) return 0f;
+      return (float)(saltUMol * 1e-6 / solventKg);
+    }
+
     /// <summary>Dissolved moles of a solute per kg of the region's solvent (its non-solute liquid).</summary>
     private float Molality(int gasId, int regIdx)
     {
       double solventKg = 0;
       for (int g = 0; g < GasCount; g++)
       {
-        if (GasSolubility[g] > 0f) continue;
+        if ((GasSolubility.IsCreated && GasSolubility[g] > 0f)
+            || (GasHenrySolubility.IsCreated && GasHenrySolubility[g] > 0f)) continue;
         long l = RegionLiquidUMoles[g * RegionStride + regIdx];
         if (l > 0) solventKg += l * 1e-9 * GasMolarMass[g];
       }
@@ -269,8 +317,26 @@ namespace SolarWeb.Pneuma.Jobs.Plants
       return (float)(RegionLiquidUMoles[gasId * RegionStride + regIdx] * 1e-6 / solventKg);
     }
 
+    /// <summary>
+    /// Whether <paramref name="gasId"/> is one of the profile's root inputs. A root line exists to
+    /// carry those nutrients, so their presence there (dissolved NH3's equilibrium vapor over a
+    /// nutrient solution, say) is not a chemical hazard to the roots that feed on them. Leaf
+    /// exposure is still judged in full.
+    /// </summary>
+    private bool IsRootInput(int pIdx, int gasId)
+    {
+      int inCount = InputCounts[pIdx];
+      for (int s = 0; s < inCount; s++)
+      {
+        int slot = pIdx * MaxReagentsPerProfile + s;
+        if (InputGasIds[slot] == gasId && InputIsRoot[slot]) return true;
+      }
+      return false;
+    }
+
     private void ComputeRegionHazards(int regIdx, long totalMoles, int pIdx,
-        out float chemStress, out float bioInterference, out float radStress)
+        out float chemStress, out float bioInterference, out float radStress,
+        bool excludeRootInputs = false)
     {
       chemStress = 0f;
       bioInterference = 0f;
@@ -285,6 +351,12 @@ namespace SolarWeb.Pneuma.Jobs.Plants
         float b = PerProfileBioInterference[profBase + g];
         float r = IonizingPotential[g];
         if (c == 0f && b == 0f && r == 0f) continue;
+        if (excludeRootInputs && (c != 0f || b != 0f) && IsRootInput(pIdx, g))
+        {
+          c = 0f;
+          b = 0f;
+          if (r == 0f) continue;
+        }
 
         float fraction = (float)RegionUMoles[(g * RegionStride) + regIdx] * invTotal;
         chemStress += fraction * c;
