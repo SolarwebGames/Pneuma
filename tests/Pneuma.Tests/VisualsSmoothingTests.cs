@@ -52,7 +52,7 @@ namespace SolarWeb.Pneuma.Tests
           MapWidth = width,
           SentinelRegionIndex = sentinelReg
         };
-        blurH.Schedule(width * height, 16).Complete();
+        blurH.Schedule(height, 1).Complete();
 
         // Open region seam (x=2 and x=3) MUST blend smoothly between 100 and 200
         Assert.That(bufB[2], Is.GreaterThan(120f).And.LessThan(180f), "Open region seam should blend smoothly");
@@ -66,6 +66,80 @@ namespace SolarWeb.Pneuma.Tests
 
         // Cell adjacent to wall on left (x=5) MUST NOT receive any 500f bleed from x=7
         Assert.That(bufB[5], Is.LessThanOrEqualTo(200.001f), "Wall-adjacent cell must not bleed across 1-tile wall");
+      }
+      finally
+      {
+        worldToRegion.Dispose();
+        regionToRoom.Dispose();
+        bufA.Dispose();
+        bufB.Dispose();
+        valid.Dispose();
+      }
+    }
+
+    [Test]
+    public void BlurScalar_UniformInteriorFastPath_MatchesExpectedAcross2DGrid()
+    {
+      // 16x16 grid: left half reg 0 (room 0, value 100), right half reg 1 (room 0, value 200)
+      const int width = 16;
+      const int height = 16;
+      const int sentinelReg = 2;
+      int cellCount = width * height;
+
+      var worldToRegion = new NativeArray<int>(cellCount, Allocator.TempJob);
+      var regionToRoom = new NativeArray<int>(3, Allocator.TempJob);
+      var bufA = new NativeArray<float>(cellCount, Allocator.TempJob);
+      var bufB = new NativeArray<float>(cellCount, Allocator.TempJob);
+      var valid = new NativeArray<byte>(cellCount, Allocator.TempJob);
+
+      try
+      {
+        regionToRoom[0] = 0;
+        regionToRoom[1] = 0;
+        regionToRoom[2] = -1;
+
+        for (int z = 0; z < height; z++)
+        {
+          for (int x = 0; x < width; x++)
+          {
+            int idx = z * width + x;
+            bool left = x < 8;
+            worldToRegion[idx] = left ? 0 : 1;
+            bufA[idx] = left ? 100f : 200f;
+            valid[idx] = 1;
+          }
+        }
+
+        new BlurScalarHorizontalJob
+        {
+          WorldToRegionIndex = worldToRegion,
+          RegionToRoomIndex = regionToRoom,
+          InValues = bufA,
+          ValidMask = valid,
+          OutValues = bufB,
+          MapWidth = width,
+          SentinelRegionIndex = sentinelReg
+        }.Schedule(height, 1).Complete();
+
+        new BlurScalarVerticalJob
+        {
+          WorldToRegionIndex = worldToRegion,
+          RegionToRoomIndex = regionToRoom,
+          InValues = bufB,
+          ValidMask = valid,
+          OutValues = bufA,
+          MapWidth = width,
+          MapHeight = height,
+          SentinelRegionIndex = sentinelReg
+        }.Schedule(height, 1).Complete();
+
+        // Deep interiors untouched by seam must remain exact
+        Assert.That(bufA[8 * width + 2], Is.EqualTo(100f).Within(0.0001f));
+        Assert.That(bufA[8 * width + 13], Is.EqualTo(200f).Within(0.0001f));
+        // Seam cells must blend symmetrically around 150
+        Assert.That(bufA[8 * width + 7], Is.GreaterThan(120f).And.LessThan(150f));
+        Assert.That(bufA[8 * width + 8], Is.GreaterThan(150f).And.LessThan(180f));
+        Assert.That(bufA[8 * width + 7] + bufA[8 * width + 8], Is.EqualTo(300f).Within(0.01f));
       }
       finally
       {
@@ -96,12 +170,14 @@ namespace SolarWeb.Pneuma.Tests
       var colB = new NativeArray<float3>(width, Allocator.TempJob);
       var wA = new NativeArray<float>(width, Allocator.TempJob);
       var wB = new NativeArray<float>(width, Allocator.TempJob);
+      var bounds = new NativeArray<int4>(1, Allocator.TempJob);
 
       try
       {
         regionToRoom[0] = 0;
         regionToRoom[1] = 1;
         regionToRoom[2] = -1;
+        bounds[0] = new int4(0, 0, width - 1, height - 1);
 
         for (int x = 0; x < width; x++)
         {
@@ -124,6 +200,7 @@ namespace SolarWeb.Pneuma.Tests
             InVel = aToB ? velA : velB,
             InColorWeighted = aToB ? colA : colB,
             InWeight = aToB ? wA : wB,
+            FlowBounds = bounds,
             OutVel = aToB ? velB : velA,
             OutColorWeighted = aToB ? colB : colA,
             OutWeight = aToB ? wB : wA,
@@ -131,7 +208,7 @@ namespace SolarWeb.Pneuma.Tests
             MapHeight = height,
             SentinelRegionIndex = sentinelReg
           };
-          job.Schedule(width, 16).Complete();
+          job.Schedule(height, 1).Complete();
         }
 
         // Interior cells x=1..4 in room 0 should now carry +X flow diffused from x=0
@@ -155,7 +232,104 @@ namespace SolarWeb.Pneuma.Tests
         colB.Dispose();
         wA.Dispose();
         wB.Dispose();
+        bounds.Dispose();
       }
+    }
+
+    [Test]
+    public void DiffuseAndGatherFlowField_EmptyBounds_EarlyOutsCleanly()
+    {
+      const int width = 8;
+      const int height = 8;
+      int cellCount = width * height;
+
+      var worldToRegion = new NativeArray<int>(cellCount, Allocator.TempJob);
+      var regionToRoom = new NativeArray<int>(2, Allocator.TempJob);
+      var velA = new NativeArray<float2>(cellCount, Allocator.TempJob);
+      var velB = new NativeArray<float2>(cellCount, Allocator.TempJob);
+      var colA = new NativeArray<float3>(cellCount, Allocator.TempJob);
+      var colB = new NativeArray<float3>(cellCount, Allocator.TempJob);
+      var wA = new NativeArray<float>(cellCount, Allocator.TempJob);
+      var wB = new NativeArray<float>(cellCount, Allocator.TempJob);
+      var bounds = new NativeArray<int4>(1, Allocator.TempJob);
+      var outCells = new NativeList<SolarWeb.Pneuma.Data.FlowCellSample>(16, Allocator.TempJob);
+      var outChevrons = new NativeList<SolarWeb.Pneuma.Data.FlowCellSample>(16, Allocator.TempJob);
+
+      try
+      {
+        bounds[0] = new int4(0, 0, -1, -1); // Empty bounds
+
+        new DiffuseFlowFieldJob
+        {
+          WorldToRegionIndex = worldToRegion,
+          RegionToRoomIndex = regionToRoom,
+          InVel = velA,
+          InColorWeighted = colA,
+          InWeight = wA,
+          FlowBounds = bounds,
+          OutVel = velB,
+          OutColorWeighted = colB,
+          OutWeight = wB,
+          MapWidth = width,
+          MapHeight = height,
+          SentinelRegionIndex = 1
+        }.Schedule(height, 1).Complete();
+
+        new GatherFlowFieldSamplesJob
+        {
+          WorldToRegionIndex = worldToRegion,
+          FlowVel = velA,
+          FlowColorWeighted = colA,
+          FlowWeight = wA,
+          FlowBounds = bounds,
+          OutFlowCells = outCells,
+          OutFlowChevrons = outChevrons,
+          MapWidth = width,
+          MapHeight = height,
+          MinCellFluxUMol = 1200f,
+          MinChevronFluxUMol = 2200f
+        }.Schedule().Complete();
+
+        Assert.That(outCells.Length, Is.EqualTo(0));
+        Assert.That(outChevrons.Length, Is.EqualTo(0));
+      }
+      finally
+      {
+        worldToRegion.Dispose();
+        regionToRoom.Dispose();
+        velA.Dispose();
+        velB.Dispose();
+        colA.Dispose();
+        colB.Dispose();
+        wA.Dispose();
+        wB.Dispose();
+        bounds.Dispose();
+        outCells.Dispose();
+        outChevrons.Dispose();
+      }
+    }
+
+    [Test]
+    public void ConsumeVisualsDataReady_ReturnsTrueOncePerFinalize()
+    {
+      using var manager = TestSimulationHelper.CreateTwoRegionSim(out _);
+      var visuals = manager.Visuals;
+
+      visuals.PressureVisualsRequested = true;
+      visuals.FlowVisualsRequested = true;
+
+      var handle = visuals.ScheduleVisualsJobs(default);
+      handle.Complete();
+      visuals.FinalizeVisuals();
+
+      Assert.That(visuals.ConsumePressureDataReady(), Is.True, "First consume after FinalizeVisuals should succeed");
+      Assert.That(visuals.ConsumePressureDataReady(), Is.False, "Second consume without new FinalizeVisuals must return false");
+
+      Assert.That(visuals.ConsumeFlowFieldDataReady(), Is.True, "First flow-field consume after FinalizeVisuals should succeed");
+      Assert.That(visuals.ConsumeFlowFieldDataReady(), Is.False, "Second flow-field consume without new FinalizeVisuals must return false");
+
+      Assert.That(visuals.ConsumeFlowDataReady(), Is.True, "First flow-arrows consume after FinalizeVisuals should succeed");
+      Assert.That(visuals.ConsumeFlowDataReady(), Is.False, "Second flow-arrows consume without new FinalizeVisuals must return false");
     }
   }
 }

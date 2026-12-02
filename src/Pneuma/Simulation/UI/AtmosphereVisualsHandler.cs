@@ -6,6 +6,7 @@ using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 using SolarWeb.Pneuma.Jobs.UI;
+using SolarWeb.Pneuma.Scheduling;
 
 namespace SolarWeb.Pneuma.Simulation.UI
 {
@@ -46,6 +47,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		private NativeArray<float3> flowColorB;
 		private NativeArray<float> flowWeightA;
 		private NativeArray<float> flowWeightB;
+		private NativeArray<int4> flowBounds;
 
 		public bool PressureVisualsRequested { get; set; }
 		public bool DangerVisualsRequested { get; set; }
@@ -63,11 +65,11 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		public bool IsSpectrographDataReady { get; private set; }
 		public bool IsVFXDataReady { get; private set; }
 
-		public bool ConsumePressureDataReady() { return IsPressureDataReady; }
-		public bool ConsumeDangerDataReady() { return IsDangerDataReady; }
-		public bool ConsumeFlowDataReady() { return IsFlowDataReady; }
-		public bool ConsumeFlowFieldDataReady() { return IsFlowFieldDataReady; }
-		public bool ConsumeSpectrographDataReady() { return IsSpectrographDataReady; }
+		public bool ConsumePressureDataReady() { if (!IsPressureDataReady) return false; IsPressureDataReady = false; return true; }
+		public bool ConsumeDangerDataReady() { if (!IsDangerDataReady) return false; IsDangerDataReady = false; return true; }
+		public bool ConsumeFlowDataReady() { if (!IsFlowDataReady) return false; IsFlowDataReady = false; return true; }
+		public bool ConsumeFlowFieldDataReady() { if (!IsFlowFieldDataReady) return false; IsFlowFieldDataReady = false; return true; }
+		public bool ConsumeSpectrographDataReady() { if (!IsSpectrographDataReady) return false; IsSpectrographDataReady = false; return true; }
 		public bool ConsumeVFXDataReady() { return IsVFXDataReady; }
 
 		private JobHandle lastPressureJob;
@@ -123,6 +125,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 				if (flowColorB.IsCreated) flowColorB.Dispose();
 				if (flowWeightA.IsCreated) flowWeightA.Dispose();
 				if (flowWeightB.IsCreated) flowWeightB.Dispose();
+				if (flowBounds.IsCreated) flowBounds.Dispose();
 
 				flowVelA = new NativeArray<float2>(requiredSize, Allocator.Persistent);
 				flowVelB = new NativeArray<float2>(requiredSize, Allocator.Persistent);
@@ -130,6 +133,8 @@ namespace SolarWeb.Pneuma.Simulation.UI
 				flowColorB = new NativeArray<float3>(requiredSize, Allocator.Persistent);
 				flowWeightA = new NativeArray<float>(requiredSize, Allocator.Persistent);
 				flowWeightB = new NativeArray<float>(requiredSize, Allocator.Persistent);
+				flowBounds = new NativeArray<int4>(1, Allocator.Persistent);
+				flowBounds[0] = new int4(0, 0, -1, -1);
 			}
 		}
 
@@ -232,10 +237,10 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					UnifiedAlpha = 118
 				};
 
-				var h1 = extractJob.Schedule(requiredSize, 128, dependency);
-				var h2 = blurH.Schedule(requiredSize, 128, h1);
-				var h3 = blurV.Schedule(requiredSize, 128, h2);
-				lastPressureJob = lutJob.Schedule(requiredSize, 128, h3);
+				var h1 = extractJob.ScheduleOrRun(requiredSize, 128, dependency);
+				var h2 = blurH.ScheduleOrRun(State.MapHeight, 4, h1);
+				var h3 = blurV.ScheduleOrRun(State.MapHeight, 4, h2);
+				lastPressureJob = lutJob.ScheduleOrRun(requiredSize, 128, h3);
 				combined = JobHandle.CombineDependencies(combined, lastPressureJob);
 			}
 
@@ -258,7 +263,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					SentinelCellIndex = State.SentinelCellIndex
 				};
 
-				lastDangerJob = job.Schedule(DangerPixelBuffer.Length, 128, dependency);
+				lastDangerJob = job.ScheduleOrRun(DangerPixelBuffer.Length, 128, dependency);
 				combined = JobHandle.CombineDependencies(combined, lastDangerJob);
 			}
 
@@ -313,10 +318,10 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					OutPixels = SpectrographPixelBuffer
 				};
 
-				var h1 = extractJob.Schedule(requiredSize, 128, dependency);
-				var h2 = blurH.Schedule(requiredSize, 128, h1);
-				var h3 = blurV.Schedule(requiredSize, 128, h2);
-				lastSpectrographJob = lutJob.Schedule(requiredSize, 128, h3);
+				var h1 = extractJob.ScheduleOrRun(requiredSize, 128, dependency);
+				var h2 = blurH.ScheduleOrRun(State.MapHeight, 4, h1);
+				var h3 = blurV.ScheduleOrRun(State.MapHeight, 4, h2);
+				lastSpectrographJob = lutJob.ScheduleOrRun(requiredSize, 128, h3);
 				combined = JobHandle.CombineDependencies(combined, lastSpectrographJob);
 			}
 
@@ -366,7 +371,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					MinPermeabilityThreshold = 0.0001f
 				};
 
-				lastFlowJob = job.Schedule(dependency);
+				lastFlowJob = job.ScheduleOrRun(dependency);
 				combined = JobHandle.CombineDependencies(combined, lastFlowJob);
 			}
 
@@ -407,6 +412,10 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					OutVel = flowVelA,
 					OutColorWeighted = flowColorA,
 					OutWeight = flowWeightA,
+					ScratchVel = flowVelB,
+					ScratchColorWeighted = flowColorB,
+					ScratchWeight = flowWeightB,
+					FlowBounds = flowBounds,
 
 					FaceStride = State.RegionFaceBuffer.FaceStride,
 					GasCount = State.GasCount,
@@ -419,7 +428,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					MinPermeabilityThreshold = 0.0001f
 				};
 
-				var h = splatJob.Schedule(dependency);
+				var h = splatJob.ScheduleOrRun(dependency);
 
 				// 4 ping-pong passes diffuse boundary flux smoothly ~4-5 cells into room interiors
 				for (int pass = 0; pass < 4; pass++)
@@ -432,6 +441,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 						InVel = aToB ? flowVelA : flowVelB,
 						InColorWeighted = aToB ? flowColorA : flowColorB,
 						InWeight = aToB ? flowWeightA : flowWeightB,
+						FlowBounds = flowBounds,
 						OutVel = aToB ? flowVelB : flowVelA,
 						OutColorWeighted = aToB ? flowColorB : flowColorA,
 						OutWeight = aToB ? flowWeightB : flowWeightA,
@@ -439,7 +449,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 						MapHeight = State.MapHeight,
 						SentinelRegionIndex = State.SentinelRegionIndex
 					};
-					h = diffJob.Schedule(requiredSize, 128, h);
+					h = diffJob.ScheduleOrRun(State.MapHeight, 4, h);
 				}
 
 				// After 4 passes (0:A->B, 1:B->A, 2:A->B, 3:B->A), final diffused result is in A
@@ -449,6 +459,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					FlowVel = flowVelA,
 					FlowColorWeighted = flowColorA,
 					FlowWeight = flowWeightA,
+					FlowBounds = flowBounds,
 					OutFlowCells = FlowFieldCells,
 					OutFlowChevrons = FlowFieldChevrons,
 					MapWidth = State.MapWidth,
@@ -457,7 +468,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					MinChevronFluxUMol = 2200f
 				};
 
-				lastFlowFieldJob = gatherJob.Schedule(h);
+				lastFlowFieldJob = gatherJob.ScheduleOrRun(h);
 				combined = JobHandle.CombineDependencies(combined, lastFlowFieldJob);
 			}
 
@@ -516,9 +527,9 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					VisibilityThresholdMoles = 1.0f
 				};
 
-				var stressHandle = stressJob.Schedule(dependency);
-				var thermalHandle = thermalJob.Schedule(dependency);
-				var ambientHandle = ambientJob.Schedule(dependency);
+				var stressHandle = stressJob.ScheduleOrRun(dependency);
+				var thermalHandle = thermalJob.ScheduleOrRun(dependency);
+				var ambientHandle = ambientJob.ScheduleOrRun(dependency);
 
 				var phaseChangeJob = new PreparePhaseChangeVFXJob
 				{
@@ -539,7 +550,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					VisibilityThresholdMoles = 0.1f
 				};
 
-				var phaseChangeHandle = phaseChangeJob.Schedule(dependency);
+				var phaseChangeHandle = phaseChangeJob.ScheduleOrRun(dependency);
 
 				lastVFXJob = JobHandles.Combine(stressHandle, thermalHandle, ambientHandle);
 				lastVFXJob = JobHandle.CombineDependencies(lastVFXJob, phaseChangeHandle);
@@ -589,6 +600,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			if (flowColorB.IsCreated) flowColorB.Dispose();
 			if (flowWeightA.IsCreated) flowWeightA.Dispose();
 			if (flowWeightB.IsCreated) flowWeightB.Dispose();
+			if (flowBounds.IsCreated) flowBounds.Dispose();
 		}
 	}
 }

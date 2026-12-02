@@ -1,6 +1,7 @@
 using SolarWeb.Pneuma.Compiler;
 using SolarWeb.Pneuma.Data;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 
@@ -9,9 +10,11 @@ namespace SolarWeb.Pneuma.Jobs.UI
   /// <summary>
   /// Splats per-face gas flux onto every individual boundary cell pair (CellA and CellB)
   /// so multi-cell region faces seed the entire opening instead of a single midpoint.
+  /// Tracks the active padded bounding box in <see cref="FlowBounds"/> so downstream
+  /// diffusion and gather jobs skip quiet portions of the map (or early-out completely).
   /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
-  public struct SplatFlowFieldJob : IJob
+  public unsafe struct SplatFlowFieldJob : IJob
   {
     [ReadOnly] public NativeArray<int> FaceRegionA;
     [ReadOnly] public NativeArray<int> FaceRegionB;
@@ -42,6 +45,15 @@ namespace SolarWeb.Pneuma.Jobs.UI
     public NativeArray<float3> OutColorWeighted;
     public NativeArray<float> OutWeight;
 
+    // Ping-pong B buffers cleared over the previous tick's active bounds so boundary reads
+    // in DiffuseFlowFieldJob never observe stale values from earlier ticks.
+    public NativeArray<float2> ScratchVel;
+    public NativeArray<float3> ScratchColorWeighted;
+    public NativeArray<float> ScratchWeight;
+
+    // 1-element array storing (minX, minZ, maxX, maxZ). Empty when maxX < minX.
+    public NativeArray<int4> FlowBounds;
+
     public int FaceStride;
     public int GasCount;
     public int MapWidth;
@@ -54,13 +66,43 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
     public void Execute()
     {
-      int cellCount = MapWidth * MapHeight;
-      for (int i = 0; i < cellCount; i++)
+      // Clear only the previous tick's active padded bounding box across both A and B buffers.
+      int4 prev = FlowBounds[0];
+      if (prev.z >= prev.x && prev.w >= prev.y)
       {
-        OutVel[i] = float2.zero;
-        OutColorWeighted[i] = float3.zero;
-        OutWeight[i] = 0f;
+        int pMinX = math.clamp(prev.x, 0, MapWidth - 1);
+        int pMaxX = math.clamp(prev.z, 0, MapWidth - 1);
+        int pMinZ = math.clamp(prev.y, 0, MapHeight - 1);
+        int pMaxZ = math.clamp(prev.w, 0, MapHeight - 1);
+        int spanX = pMaxX - pMinX + 1;
+
+        var velAPtr = (float2*)OutVel.GetUnsafePtr();
+        var colAPtr = (float3*)OutColorWeighted.GetUnsafePtr();
+        var wAPtr = (float*)OutWeight.GetUnsafePtr();
+        var velBPtr = (float2*)ScratchVel.GetUnsafePtr();
+        var colBPtr = (float3*)ScratchColorWeighted.GetUnsafePtr();
+        var wBPtr = (float*)ScratchWeight.GetUnsafePtr();
+
+        long velBytes = (long)spanX * sizeof(float2);
+        long colBytes = (long)spanX * sizeof(float3);
+        long wBytes = (long)spanX * sizeof(float);
+
+        for (int z = pMinZ; z <= pMaxZ; z++)
+        {
+          int rowOffset = z * MapWidth + pMinX;
+          UnsafeUtility.MemClear(velAPtr + rowOffset, velBytes);
+          UnsafeUtility.MemClear(colAPtr + rowOffset, colBytes);
+          UnsafeUtility.MemClear(wAPtr + rowOffset, wBytes);
+          UnsafeUtility.MemClear(velBPtr + rowOffset, velBytes);
+          UnsafeUtility.MemClear(colBPtr + rowOffset, colBytes);
+          UnsafeUtility.MemClear(wBPtr + rowOffset, wBytes);
+        }
       }
+
+      int minX = MapWidth;
+      int minZ = MapHeight;
+      int maxX = -1;
+      int maxZ = -1;
 
       // 1. Static faces
       for (int fIdx = 0; fIdx < RegionFaceToCellOffsets.Length; fIdx++)
@@ -112,7 +154,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
         {
           int simA = RegionFaceToCellSimA[offset + i];
           int simB = RegionFaceToCellSimB[offset + i];
-          SplatCellPair(simA, simB, dirI, fluxVec, cellFlux, col);
+          SplatCellPair(simA, simB, dirI, fluxVec, cellFlux, col, ref minX, ref minZ, ref maxX, ref maxZ);
         }
       }
 
@@ -163,11 +205,27 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
         int simA = CellFaceCellA[sourceEdge];
         int simB = CellFaceCellB[sourceEdge];
-        SplatCellPair(simA, simB, dirI, fluxVec, absNet, col);
+        SplatCellPair(simA, simB, dirI, fluxVec, absNet, col, ref minX, ref minZ, ref maxX, ref maxZ);
+      }
+
+      if (maxX >= minX)
+      {
+        // Pad by 4 cells for the 4 orthogonal diffusion passes
+        FlowBounds[0] = new int4(
+            math.max(0, minX - 4),
+            math.max(0, minZ - 4),
+            math.min(MapWidth - 1, maxX + 4),
+            math.min(MapHeight - 1, maxZ + 4));
+      }
+      else
+      {
+        FlowBounds[0] = new int4(0, 0, -1, -1);
       }
     }
 
-    private void SplatCellPair(int simA, int simB, int3 dirI, float2 fluxVec, float weight, float3 col)
+    private void SplatCellPair(
+        int simA, int simB, int3 dirI, float2 fluxVec, float weight, float3 col,
+        ref int minX, ref int minZ, ref int maxX, ref int maxZ)
     {
       if (simA >= 0 && simA != SentinelCellIndex && simA < SimToWorldIndex.Length)
       {
@@ -177,6 +235,12 @@ namespace SolarWeb.Pneuma.Jobs.UI
           OutVel[worldA] += fluxVec;
           OutColorWeighted[worldA] += col * weight;
           OutWeight[worldA] += weight;
+          int ax = worldA % MapWidth;
+          int az = worldA / MapWidth;
+          if (ax < minX) minX = ax;
+          if (ax > maxX) maxX = ax;
+          if (az < minZ) minZ = az;
+          if (az > maxZ) maxZ = az;
         }
 
         if (simB >= 0 && simB != SentinelCellIndex && simB < SimToWorldIndex.Length)
@@ -187,6 +251,12 @@ namespace SolarWeb.Pneuma.Jobs.UI
             OutVel[worldB] += fluxVec;
             OutColorWeighted[worldB] += col * weight;
             OutWeight[worldB] += weight;
+            int bx = worldB % MapWidth;
+            int bz = worldB / MapWidth;
+            if (bx < minX) minX = bx;
+            if (bx > maxX) maxX = bx;
+            if (bz < minZ) minZ = bz;
+            if (bz > maxZ) maxZ = bz;
           }
         }
         else if (worldA >= 0 && worldA < OutVel.Length)
@@ -200,6 +270,10 @@ namespace SolarWeb.Pneuma.Jobs.UI
             OutVel[worldB] += fluxVec;
             OutColorWeighted[worldB] += col * weight;
             OutWeight[worldB] += weight;
+            if (nx < minX) minX = nx;
+            if (nx > maxX) maxX = nx;
+            if (nz < minZ) minZ = nz;
+            if (nz > maxZ) maxZ = nz;
           }
         }
       }
@@ -208,8 +282,10 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
   /// <summary>
   /// One pass of wall/room-aware orthogonal diffusion on the cell flow field.
-  /// Repeated 4 times via ping-pong buffers so boundary fluxes spread smoothly into
-  /// room interiors without leaking across airtight walls or closed doors.
+  /// Parallelized per row (arrayLength = MapHeight) and restricted to the active
+  /// padded bounding box in <see cref="FlowBounds"/>. Repeated 4 times via ping-pong
+  /// buffers so boundary fluxes spread smoothly into room interiors without leaking
+  /// across airtight walls or closed doors.
   /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct DiffuseFlowFieldJob : IJobParallelFor
@@ -219,45 +295,77 @@ namespace SolarWeb.Pneuma.Jobs.UI
     [ReadOnly] public NativeArray<float2> InVel;
     [ReadOnly] public NativeArray<float3> InColorWeighted;
     [ReadOnly] public NativeArray<float> InWeight;
+    [ReadOnly] public NativeArray<int4> FlowBounds;
 
-    public NativeArray<float2> OutVel;
-    public NativeArray<float3> OutColorWeighted;
-    public NativeArray<float> OutWeight;
+    [NativeDisableParallelForRestriction] public NativeArray<float2> OutVel;
+    [NativeDisableParallelForRestriction] public NativeArray<float3> OutColorWeighted;
+    [NativeDisableParallelForRestriction] public NativeArray<float> OutWeight;
 
     public int MapWidth;
     public int MapHeight;
     public int SentinelRegionIndex;
 
-    public void Execute(int i)
+    public void Execute(int z)
     {
-      int reg = WorldToRegionIndex[i];
-      if (reg < 0 || reg >= RegionToRoomIndex.Length)
+      int4 bounds = FlowBounds[0];
+      if (bounds.z < bounds.x || z < bounds.y || z > bounds.w) return;
+
+      int width = MapWidth;
+      int height = MapHeight;
+      int rowStart = z * width;
+      int minX = bounds.x;
+      int maxX = bounds.z;
+      bool hasDown = z > 0;
+      bool hasUp = z + 1 < height;
+
+      for (int x = minX; x <= maxX; x++)
       {
-        OutVel[i] = float2.zero;
-        OutColorWeighted[i] = float3.zero;
-        OutWeight[i] = 0f;
-        return;
+        int i = rowStart + x;
+
+        // Fast zero-skip: if cell and all 4 orthogonal neighbors have zero flow weight,
+        // output is guaranteed zero without region/room lookups or division.
+        float wCenter = InWeight[i];
+        bool anyFlow = wCenter != 0f
+            || (x > 0 && InWeight[i - 1] != 0f)
+            || (x + 1 < width && InWeight[i + 1] != 0f)
+            || (hasDown && InWeight[i - width] != 0f)
+            || (hasUp && InWeight[i + width] != 0f);
+
+        if (!anyFlow)
+        {
+          OutVel[i] = float2.zero;
+          OutColorWeighted[i] = float3.zero;
+          OutWeight[i] = 0f;
+          continue;
+        }
+
+        int reg = WorldToRegionIndex[i];
+        if (reg < 0 || reg >= RegionToRoomIndex.Length)
+        {
+          OutVel[i] = float2.zero;
+          OutColorWeighted[i] = float3.zero;
+          OutWeight[i] = 0f;
+          continue;
+        }
+
+        int centerRoom = (reg == SentinelRegionIndex) ? -2 : RegionToRoomIndex[reg];
+
+        float2 velSum = InVel[i] * 2.0f;
+        float3 colSum = InColorWeighted[i] * 2.0f;
+        float wSum = wCenter * 2.0f;
+        float denom = 2.0f;
+
+        // 4 orthogonal neighbors
+        if (x > 0) Accumulate(i - 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
+        if (x + 1 < width) Accumulate(i + 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasDown) Accumulate(i - width, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasUp) Accumulate(i + width, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
+
+        float inv = 1f / denom;
+        OutVel[i] = velSum * inv;
+        OutColorWeighted[i] = colSum * inv;
+        OutWeight[i] = wSum * inv;
       }
-
-      int centerRoom = (reg == SentinelRegionIndex) ? -2 : RegionToRoomIndex[reg];
-      int x = i % MapWidth;
-      int z = i / MapWidth;
-
-      float2 velSum = InVel[i] * 2.0f;
-      float3 colSum = InColorWeighted[i] * 2.0f;
-      float wSum = InWeight[i] * 2.0f;
-      float denom = 2.0f;
-
-      // 4 orthogonal neighbors
-      if (x > 0) Accumulate(i - 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-      if (x + 1 < MapWidth) Accumulate(i + 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-      if (z > 0) Accumulate(i - MapWidth, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-      if (z + 1 < MapHeight) Accumulate(i + MapWidth, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-
-      float inv = 1f / denom;
-      OutVel[i] = velSum * inv;
-      OutColorWeighted[i] = colSum * inv;
-      OutWeight[i] = wSum * inv;
     }
 
     private void Accumulate(
@@ -288,6 +396,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
   /// <summary>
   /// Collects active interior flow cells for particle streamlines and a clean staggered
   /// cell grid (plus narrow doorway/vent choke points) for animated chevrons.
+  /// Scans only the active padded bounding box in <see cref="FlowBounds"/>.
   /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct GatherFlowFieldSamplesJob : IJob
@@ -296,6 +405,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
     [ReadOnly] public NativeArray<float2> FlowVel;
     [ReadOnly] public NativeArray<float3> FlowColorWeighted;
     [ReadOnly] public NativeArray<float> FlowWeight;
+    [ReadOnly] public NativeArray<int4> FlowBounds;
 
     public NativeList<FlowCellSample> OutFlowCells;
     public NativeList<FlowCellSample> OutFlowChevrons;
@@ -307,49 +417,58 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
     public void Execute()
     {
-      int cellCount = MapWidth * MapHeight;
-      for (int i = 0; i < cellCount; i++)
+      int4 bounds = FlowBounds[0];
+      if (bounds.z < bounds.x || bounds.w < bounds.y) return;
+
+      int width = MapWidth;
+      int height = MapHeight;
+      float minCellSq = MinCellFluxUMol * MinCellFluxUMol;
+
+      for (int z = bounds.y; z <= bounds.w; z++)
       {
-        if (WorldToRegionIndex[i] < 0) continue;
-
-        float2 v = FlowVel[i];
-        float magSq = math.lengthsq(v);
-        if (magSq < MinCellFluxUMol * MinCellFluxUMol) continue;
-
-        float mag = math.sqrt(magSq);
-        float2 dir = v * (1f / mag);
-        float w = FlowWeight[i];
-        float3 col = (w > 0.001f) ? (FlowColorWeighted[i] / w) : new float3(1f, 1f, 1f);
-
-        int x = i % MapWidth;
-        int z = i / MapWidth;
-        var sample = new FlowCellSample
+        int rowStart = z * width;
+        for (int x = bounds.x; x <= bounds.z; x++)
         {
-          Position = new float3(x + 0.5f, 0f, z + 0.5f),
-          Direction = dir,
-          FluxMagnitude = mag,
-          Color = col
-        };
+          int i = rowStart + x;
+          if (WorldToRegionIndex[i] < 0) continue;
 
-        OutFlowCells.Add(sample);
+          float2 v = FlowVel[i];
+          float magSq = math.lengthsq(v);
+          if (magSq < minCellSq) continue;
 
-        if (mag < MinChevronFluxUMol) continue;
+          float mag = math.sqrt(magSq);
+          float2 dir = v * (1f / mag);
+          float w = FlowWeight[i];
+          float3 col = (w > 0.001f) ? (FlowColorWeighted[i] / w) : new float3(1f, 1f, 1f);
 
-        // Staggered 3-tile grid so chevrons read as a clean, uniform cell field
-        bool onStaggeredGrid = ((x + (z / 3)) % 3 == 0) && (z % 3 == 1);
+          var sample = new FlowCellSample
+          {
+            Position = new float3(x + 0.5f, 0f, z + 0.5f),
+            Direction = dir,
+            FluxMagnitude = mag,
+            Color = col
+          };
 
-        // Also show chevrons at narrow 1-tile doorways/breaches (walled on opposite sides)
-        bool isChokepoint = false;
-        if (!onStaggeredGrid && mag >= MinChevronFluxUMol * 2.5f && x > 0 && x + 1 < MapWidth && z > 0 && z + 1 < MapHeight)
-        {
-          bool wallEW = WorldToRegionIndex[i - 1] < 0 && WorldToRegionIndex[i + 1] < 0;
-          bool wallNS = WorldToRegionIndex[i - MapWidth] < 0 && WorldToRegionIndex[i + MapWidth] < 0;
-          isChokepoint = wallEW || wallNS;
-        }
+          OutFlowCells.Add(sample);
 
-        if (onStaggeredGrid || isChokepoint)
-        {
-          OutFlowChevrons.Add(sample);
+          if (mag < MinChevronFluxUMol) continue;
+
+          // Staggered 3-tile grid so chevrons read as a clean, uniform cell field
+          bool onStaggeredGrid = ((x + (z / 3)) % 3 == 0) && (z % 3 == 1);
+
+          // Also show chevrons at narrow 1-tile doorways/breaches (walled on opposite sides)
+          bool isChokepoint = false;
+          if (!onStaggeredGrid && mag >= MinChevronFluxUMol * 2.5f && x > 0 && x + 1 < width && z > 0 && z + 1 < height)
+          {
+            bool wallEW = WorldToRegionIndex[i - 1] < 0 && WorldToRegionIndex[i + 1] < 0;
+            bool wallNS = WorldToRegionIndex[i - width] < 0 && WorldToRegionIndex[i + width] < 0;
+            isChokepoint = wallEW || wallNS;
+          }
+
+          if (onStaggeredGrid || isChokepoint)
+          {
+            OutFlowChevrons.Add(sample);
+          }
         }
       }
     }
