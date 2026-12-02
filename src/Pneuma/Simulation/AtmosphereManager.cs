@@ -47,11 +47,31 @@ namespace SolarWeb.Pneuma.Simulation
 		public static bool SequentialMode = true;
 
 		/// <summary>
+		/// Below this many face x gas pairs a tick runs sequentially even when <see cref="SequentialMode"/>
+		/// is off. Small grids finish faster on the calling thread than the scheduler takes to wake
+		/// workers. PneumaBench --modes, median tick: 16 regions x 10 gases (280 pairs) 0.18 ms parallel
+		/// against 0.04 ms sequential; 256 x 29 (14k pairs) 0.62 against 0.49; 1024 x 29 (58k pairs)
+		/// parallel ahead, 1.33 against 1.78. The jobs are the same; only how they are dispatched changes. Set to 0 to always honour SequentialMode as given.
+		/// </summary>
+		public static int ParallelMinFaceGasWork = 16384;
+
+		/// <summary>The mode this tick actually runs in: SequentialMode, or forced on for small grids.</summary>
+		private static bool runSequential = true;
+
+		/// <summary>
 		/// When true, the transport mass ledger checks every tick that the diffusion pipeline conserves
 		/// gas. Costs two full region sums and a mid-tick sync point, so hosts should leave it off
 		/// outside leak debugging (Kalyphos ties it to a mod setting).
 		/// </summary>
 		public static bool TransportMassLedgerEnabled = false;
+
+		/// <summary>
+		/// EXPERIMENTAL, off by default: static faces between two quiescent regions get zero gas flux
+		/// instead of a computed one. See ComputeRegionGasDiffusion.SkipQuiescentFaces and
+		/// QuiescentFaceSkipTests, which gate whether this is safe to turn on. Per manager so an A/B
+		/// comparison can run both settings side by side.
+		/// </summary>
+		public bool SkipQuiescentFaces;
 
 		// Specialized Simulators
 		public AtmosphereMaintenance Maintenance { get; private set; } = null!;
@@ -300,7 +320,8 @@ namespace SolarWeb.Pneuma.Simulation
 
 		public void Tick(float timeStep, int elapsedTicks = 1)
 		{
-			Scheduling.JobScheduling.SequentialMode = SequentialMode;
+			runSequential = SequentialMode || State.RegionFaceBuffer.TotalFaceCount * State.GasCount < ParallelMinFaceGasWork;
+			Scheduling.JobScheduling.SequentialMode = runSequential;
 			long totalStart = Logging.TickProfiler.Begin();
 			try
 			{
@@ -729,49 +750,49 @@ namespace SolarWeb.Pneuma.Simulation
 
 		public static JobHandle CompleteIfNeeded(JobHandle handle)
 		{
-			if (SequentialMode) handle.Complete();
+			if (runSequential) handle.Complete();
 			return handle;
 		}
 
 		// --- Per-job completion methods ---
 		// Each has a unique name so sequential-mode profiling shows a distinct stack frame per job.
-		private static JobHandle Complete_WindExposure(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RegionSync(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_GatherActiveRegions(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PrecomputeStaticFaces(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PrecomputeDynamicFaces(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DangerScan(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RegionGasDiffusion(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DynamicGasDiffusion(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_SumRegionFlux(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_SumDynamicFlux(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_ApplyRegionGasFlux(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_ApplyDynamicGasFlux(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RegionConductiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DynamicConductiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RegionAdvectiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DynamicAdvectiveThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RegionSolidThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DynamicSolidThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_StructureAndMassThermal(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_Combustion(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PhaseTransitions(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_SolidPhaseTransitions(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DetectIgnition(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DetectOverpressure(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DetectBloom(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_DetectEquilibrium(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_SimplifiedMetabolism(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PlantSimulator(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_GasExchanges(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_RoomTemperatureDeltas(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_AggregateRoomData(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_Visuals(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_Breathe(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_MetabolismPrecompute(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PlasmaDiffusion(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_MetabolicReactions(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
-		private static JobHandle Complete_PlasmaFiltration(JobHandle h) { if (SequentialMode) h.Complete(); return h; }
+		private static JobHandle Complete_WindExposure(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RegionSync(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_GatherActiveRegions(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PrecomputeStaticFaces(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PrecomputeDynamicFaces(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DangerScan(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RegionGasDiffusion(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DynamicGasDiffusion(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_SumRegionFlux(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_SumDynamicFlux(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_ApplyRegionGasFlux(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_ApplyDynamicGasFlux(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RegionConductiveThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DynamicConductiveThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RegionAdvectiveThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DynamicAdvectiveThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RegionSolidThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DynamicSolidThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_StructureAndMassThermal(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_Combustion(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PhaseTransitions(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_SolidPhaseTransitions(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DetectIgnition(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DetectOverpressure(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DetectBloom(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_DetectEquilibrium(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_SimplifiedMetabolism(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PlantSimulator(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_GasExchanges(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_RoomTemperatureDeltas(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_AggregateRoomData(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_Visuals(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_Breathe(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_MetabolismPrecompute(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PlasmaDiffusion(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_MetabolicReactions(JobHandle h) { if (runSequential) h.Complete(); return h; }
+		private static JobHandle Complete_PlasmaFiltration(JobHandle h) { if (runSequential) h.Complete(); return h; }
 
 		/// <summary>Queue a cell split into a dynamic region (called by TopologyMapper / breach handlers).</summary>
 		public void EnqueueSplit(int worldIdx) => RegionGraphMutator.EnqueueSplit(worldIdx);

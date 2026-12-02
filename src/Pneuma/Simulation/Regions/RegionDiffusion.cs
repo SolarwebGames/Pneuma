@@ -64,6 +64,8 @@ namespace SolarWeb.Pneuma.Simulation
         GasCount = State.GasCount,
         TimeStep = timeStep,
         SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
+        SkipQuiescentFaces = manager.SkipQuiescentFaces,
+        ActiveTicks = State.RegionStates.ActiveTicks,
       };
 
       var handle = job.ScheduleOrRunBatch(State.RegionFaceBuffer.TotalFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);

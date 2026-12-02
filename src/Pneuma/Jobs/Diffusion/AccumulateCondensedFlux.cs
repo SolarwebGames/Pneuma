@@ -68,6 +68,49 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         for (int r = 0; r < LiquidPumpWorkJ.Length; r++) LiquidPumpWorkJ[r] = 0f;
       }
 
+      // Every move this job books is a share of liquid or solid held at the start of the tick by the
+      // face's source, so a face whose two regions hold none does nothing. Flag the regions that
+      // hold any, then skip dry faces. Exact: the faces that remain run in the same order, so the
+      // float heat accumulators sum identically. On a dry map this replaces 2*GasCount strided
+      // reads per face with one sequential scan of the live rows.
+      int* faceA = (int*)FaceRegionA.GetUnsafeReadOnlyPtr();
+      int* faceB = (int*)FaceRegionB.GetUnsafeReadOnlyPtr();
+      int scanEnd = 0; // one past the highest non-sentinel region any face touches
+      for (int f = 0; f < FaceCount; f++)
+      {
+        int a = faceA[f], b = faceB[f];
+        if (a != SentinelIndex && a >= scanEnd) scanEnd = a + 1;
+        if (b != SentinelIndex && b >= scanEnd) scanEnd = b + 1;
+      }
+
+      // Bounded so a very large map cannot overrun the stack; past that, every face is visited.
+      const int MaxFlagBytes = 64 * 1024;
+      byte* wet = null;
+      if (scanEnd <= MaxFlagBytes)
+      {
+        byte* flags = stackalloc byte[math.max(scanEnd, 1)];
+        wet = flags;
+        long* liq = (long*)PreviousLiquidUMoles.GetUnsafeReadOnlyPtr();
+        long* sol = (long*)PreviousSolidUMoles.GetUnsafeReadOnlyPtr();
+        for (int r = 0; r < scanEnd; r++) wet[r] = 0;
+        for (int g = 0; g < GasCount; g++)
+        {
+          long* lRow = liq + (g * RegionStride);
+          long* sRow = sol + (g * RegionStride);
+          for (int r = 0; r < scanEnd; r++)
+            if ((lRow[r] | sRow[r]) != 0) wet[r] = 1;
+        }
+      }
+      bool sentinelWet = false;
+      if (wet != null && SentinelIndex >= 0 && SentinelIndex < RegionStride)
+      {
+        for (int g = 0; g < GasCount && !sentinelWet; g++)
+        {
+          int slot = (g * RegionStride) + SentinelIndex;
+          sentinelWet = (PreviousLiquidUMoles[slot] | PreviousSolidUMoles[slot]) != 0;
+        }
+      }
+
       for (int fIdx = 0; fIdx < FaceCount; fIdx++)
       {
         int iA = FaceRegionA[fIdx];
@@ -76,6 +119,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         bool aIsSentinel = iA == SentinelIndex;
         bool bIsSentinel = iB == SentinelIndex;
         if (aIsSentinel && bIsSentinel) continue;
+
+        if (wet != null)
+        {
+          bool aWet = aIsSentinel ? sentinelWet : wet[iA] != 0;
+          bool bWet = bIsSentinel ? sentinelWet : wet[iB] != 0;
+          if (!aWet && !bWet) continue;
+        }
 
         EntrainCondensed(fIdx, iA, iB);
         if (FacePortDepthA.IsCreated && !aIsSentinel && !bIsSentinel)

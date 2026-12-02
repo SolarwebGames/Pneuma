@@ -99,6 +99,90 @@ namespace SolarWeb.Pneuma.Bench
 
         foreach (int liveRegions in new[] { 64, 400, 1200 })
           BenchSyncPasses(liveRegions);
+
+        foreach (int side in new[] { 16, 32 })
+          foreach (double quietShare in new[] { 0.0, 0.5, 0.9, 0.99 })
+            BenchAccumulateGasFlux(side, quietShare);
+      }
+    }
+
+    /// <summary>
+    /// AccumulateRegionDiffusionFlux's gas path: every gas row of face flux rounded and scattered to
+    /// the two endpoint regions. Faces are a side x side grid of regions plus a ring of sentinel faces,
+    /// the shape the Large preset builds. <paramref name="quietShare"/> is the fraction of faces whose
+    /// flux rounds to zero, as on a settled map.
+    /// </summary>
+    private static void BenchAccumulateGasFlux(int side, double quietShare)
+    {
+      int regions = side * side;
+      int sentinel = RegionStride - 1;
+      var faceA = new System.Collections.Generic.List<int>();
+      var faceB = new System.Collections.Generic.List<int>();
+      for (int y = 0; y < side; y++)
+        for (int x = 0; x < side; x++)
+        {
+          int r = y * side + x;
+          if (x + 1 < side) { faceA.Add(r); faceB.Add(r + 1); }
+          if (y + 1 < side) { faceA.Add(r); faceB.Add(r + side); }
+          if (x == 0 || y == 0) { faceA.Add(sentinel); faceB.Add(r); }
+        }
+      int faces = faceA.Count;
+      int faceStride = (faces + 15) & ~15;
+
+      var pA = (int*)NativeMemory.AlignedAlloc((nuint)(faces * sizeof(int)), 64);
+      var pB = (int*)NativeMemory.AlignedAlloc((nuint)(faces * sizeof(int)), 64);
+      var flux = (float*)NativeMemory.AlignedAlloc((nuint)(GasCount * faceStride * sizeof(float)), 64);
+      long* delta = Alloc(GasCount * RegionStride);
+      try
+      {
+        for (int f = 0; f < faces; f++) { pA[f] = faceA[f]; pB[f] = faceB[f]; }
+        ulong seed = 0x51EDUL;
+        for (int i = 0; i < GasCount * faceStride; i++)
+        {
+          seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+          double u = (seed % 1_000_000UL) / 1_000_000.0;
+          flux[i] = u < quietShare ? (float)(u * 0.8 - 0.4) : (float)((u - 0.5) * 40_000.0);
+        }
+
+        void Pass()
+        {
+          for (int g = 0; g < GasCount; g++)
+            FluxKernels.AccumulateGasFluxRow(flux + g * faceStride, pA, pB, delta + g * RegionStride, faces, sentinel);
+        }
+
+        // Exactness guard: deltas and boundary flux must agree between the two paths.
+        var scalarDelta = new long[GasCount * RegionStride];
+        bool prev = FluxKernels.UseVector;
+        long bScalar = 0, bVector = 0;
+        try
+        {
+          FluxKernels.UseVector = false;
+          NativeMemory.Fill(delta, (nuint)(GasCount * RegionStride * sizeof(long)), 0);
+          for (int g = 0; g < GasCount; g++)
+            bScalar += FluxKernels.AccumulateGasFluxRow(flux + g * faceStride, pA, pB, delta + g * RegionStride, faces, sentinel);
+          new Span<long>(delta, GasCount * RegionStride).CopyTo(scalarDelta);
+          FluxKernels.UseVector = true;
+          NativeMemory.Fill(delta, (nuint)(GasCount * RegionStride * sizeof(long)), 0);
+          for (int g = 0; g < GasCount; g++)
+            bVector += FluxKernels.AccumulateGasFluxRow(flux + g * faceStride, pA, pB, delta + g * RegionStride, faces, sentinel);
+        }
+        finally { FluxKernels.UseVector = prev; }
+        if (bScalar != bVector || !new Span<long>(delta, GasCount * RegionStride).SequenceEqual(scalarDelta))
+          throw new InvalidOperationException("AccumulateGasFluxRow: vector and scalar paths disagree");
+
+        var results = Interleaved(new (string, Action, bool)[] { ("scalar", Pass, false), ("vector", Pass, true) }, () => { });
+        long elements = (long)GasCount * faces;
+        Console.WriteLine($"AccumGasFlux regions={regions,5}  faces={faces,5}  quiet={quietShare:P0}  elements/pass={elements,7}");
+        double baseline = results[0].Min;
+        foreach (var r in results)
+          Console.WriteLine($"   {r.Name,-12} {r.Min * 1000,7:F1} us  {r.Min * 1e6 / elements,6:F2} ns/el  " +
+                            $"{baseline / r.Min,5:F2}x  (median +{(r.Median - r.Min) / r.Min * 100:F0}%)");
+        Console.WriteLine();
+      }
+      finally
+      {
+        NativeMemory.AlignedFree(pA); NativeMemory.AlignedFree(pB);
+        NativeMemory.AlignedFree(flux); NativeMemory.AlignedFree(delta);
       }
     }
 
@@ -286,6 +370,7 @@ namespace SolarWeb.Pneuma.Bench
         (string Name, Action Run, bool Vector)[] variants, Action reseed)
     {
       const int Warmup = 30;
+      const int WarmupMs = 1500;
       const int Rounds = 40;
 
       var samples = new double[variants.Length][];
@@ -294,8 +379,13 @@ namespace SolarWeb.Pneuma.Bench
       bool prev = FluxKernels.UseVector;
       try
       {
-        // Warm every variant to tier 1 before any of them is timed.
-        for (int i = 0; i < Warmup; i++)
+        // Warm every variant to tier 1 before any of them is timed. A fixed count was not enough:
+        // tier-1 recompilation happens on a background thread after a delay, so 30 quick passes
+        // finished on tier-0 code, and the timed rounds caught the switch partway. Measured
+        // AccumulateGasFluxRow swung 2.4x between identical runs and read 2-4x slower than with
+        // DOTNET_TieredCompilation=0. Warming for wall time as well as count gets past the delay.
+        var warmClock = Stopwatch.StartNew();
+        for (int i = 0; i < Warmup || warmClock.ElapsedMilliseconds < WarmupMs; i++)
           for (int v = 0; v < variants.Length; v++)
           {
             FluxKernels.UseVector = variants[v].Vector;

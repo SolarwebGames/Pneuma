@@ -375,9 +375,12 @@ namespace SolarWeb.Pneuma.Tests
         {
           faceA[i] = rng.Next(regions);
           faceB[i] = rng.Next(regions);
+          // Faces 16..47 all move, so whole vector chunks take the dense path; elsewhere one in four
+          // moves, so chunks are partly moving or entirely quiet.
+          bool allMoving = i >= 16 && i < 48;
           flux[i] = (i < edgeValues.Length)
               ? edgeValues[i]
-              : (rng.Next(4) == 0 ? (float)((rng.NextDouble() - 0.5) * 1e6) : (float)((rng.NextDouble() - 0.5) * 0.4));
+              : (allMoving || rng.Next(4) == 0 ? (float)((rng.NextDouble() - 0.5) * 1e6) : (float)((rng.NextDouble() - 0.5) * 0.4));
         }
 
         long Run(bool useVector, long[] deltas)

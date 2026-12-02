@@ -32,6 +32,8 @@
       and fails on a file lock if RimWorld happens to be open - an unrelated reason for tests to
       go red.
     -->
+    <!-- The bench's map builder, shared rather than copied: QuiescentFaceSkipTests runs its maps. -->
+    <Compile Include="..\..\bench\Pneuma.Bench\BenchmarkScenarioBuilder.cs" Link="Shared\BenchmarkScenarioBuilder.cs" />
     <ProjectReference Include="..\..\src\Pneuma\Pneuma.csproj">
       <AdditionalProperties>PneumaDeployToKalyphos=false</AdditionalProperties>
     </ProjectReference>

@@ -21,11 +21,23 @@ namespace SolarWeb.Pneuma.Jobs.Sync
     public int CondensableGasCount;
     public int RegionStride;
 
+    /// <summary>
+    /// Exclusive end of the regions that can hold matter (AtmosphereGrid.LiveRegionEnd). Rows are
+    /// copied only up to here, plus the sentinel slot: everything between is unused dynamic pool,
+    /// which nothing reads, and is copied from Current on the tick it comes into use. Copying the
+    /// whole stride was 2 x 29 x 3216 longs (1.5 MB) a tick on a map that used a third of it.
+    /// Zero or less copies the whole stride.
+    /// </summary>
+    public int LiveEnd;
+    public int SentinelIndex;
+
     public void Execute()
     {
       if (CondensableGasCount == 0) return;
 
-      long rowBytes = (long)RegionStride * UnsafeUtility.SizeOf<long>();
+      bool ranged = LiveEnd > 0 && LiveEnd <= RegionStride;
+      long rowBytes = (long)(ranged ? LiveEnd : RegionStride) * UnsafeUtility.SizeOf<long>();
+      bool copySentinel = ranged && SentinelIndex >= LiveEnd && SentinelIndex < RegionStride;
       long* liqSrc = (long*)LiquidSrc.GetUnsafeReadOnlyPtr();
       long* liqDst = (long*)LiquidDst.GetUnsafePtr();
       long* solSrc = (long*)SolidSrc.GetUnsafeReadOnlyPtr();
@@ -36,6 +48,12 @@ namespace SolarWeb.Pneuma.Jobs.Sync
         long offset = (long)CondensableGasIndices[ci] * RegionStride;
         UnsafeUtility.MemCpy(liqDst + offset, liqSrc + offset, rowBytes);
         UnsafeUtility.MemCpy(solDst + offset, solSrc + offset, rowBytes);
+        if (copySentinel)
+        {
+          long s = offset + SentinelIndex;
+          liqDst[s] = liqSrc[s];
+          solDst[s] = solSrc[s];
+        }
       }
     }
   }

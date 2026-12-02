@@ -89,6 +89,8 @@ namespace SolarWeb.Pneuma.Simulation
         CondensableGasIndices = manager.GasRegistry.GasData.CondensableGasIndices,
         CondensableGasCount = manager.GasRegistry.GasData.CondensableGasCount,
         RegionStride = State.RegionStride,
+        LiveEnd = State.LiveRegionEnd,
+        SentinelIndex = State.SentinelRegionIndex,
       }.ScheduleOrRun(dependency);
 
       var combined = JobHandle.CombineDependencies(syncHandle, snapshotHandle);

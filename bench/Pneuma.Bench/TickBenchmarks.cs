@@ -10,6 +10,45 @@ namespace SolarWeb.Pneuma.Bench
   {
     private const float GameTickSeconds = 4f / 60f;
 
+    private static bool jitWarm;
+
+    /// <summary>
+    /// Brings the tick's methods to tier-1 JIT code before anything is timed, on a throwaway
+    /// manager so the measured scenario's own state is untouched.
+    ///
+    /// Each measurement used to warm with 40 ticks of its own manager, around 100 ms. Tier-1
+    /// recompilation runs on a background thread after a delay, so much of the profile was timing
+    /// tier-0 code: stage figures were inflated and moved between identical runs. Running more ticks
+    /// on the measured manager instead would let its gas settle toward equilibrium, which changes
+    /// what is being measured.
+    /// </summary>
+    public static void EnsureJitWarm(int warmupMs = 3000)
+    {
+      if (jitWarm) return;
+      jitWarm = true;
+      bool prevSeq = AtmosphereManager.SequentialMode;
+      bool prevProf = TickProfiler.Enabled;
+      int prevThreshold = AtmosphereManager.ParallelMinFaceGasWork;
+      try
+      {
+        TickProfiler.Enabled = true; // the profiler's own code path is timed too
+        AtmosphereManager.ParallelMinFaceGasWork = 0;
+        using var manager = BenchmarkScenarioBuilder.Create(ScenarioSpec.FromPreset(ScenarioPreset.Medium));
+        var clock = Stopwatch.StartNew();
+        for (int i = 0; clock.ElapsedMilliseconds < warmupMs; i++)
+        {
+          AtmosphereManager.SequentialMode = (i & 1) == 0;
+          manager.Tick(GameTickSeconds);
+        }
+      }
+      finally
+      {
+        AtmosphereManager.SequentialMode = prevSeq;
+        TickProfiler.Enabled = prevProf;
+        AtmosphereManager.ParallelMinFaceGasWork = prevThreshold;
+      }
+    }
+
     public static void RunProfileBreakdown(ScenarioPreset preset, int warmup = 40, int measure = 150)
     {
       var spec = ScenarioSpec.FromPreset(preset);
@@ -30,6 +69,7 @@ namespace SolarWeb.Pneuma.Bench
 
     public static void RunProfileBreakdown(AtmosphereManager manager, string label, int warmup = 40, int measure = 150)
     {
+      EnsureJitWarm();
       bool prevSeq = AtmosphereManager.SequentialMode;
       bool prevProf = TickProfiler.Enabled;
       try
@@ -88,7 +128,8 @@ namespace SolarWeb.Pneuma.Bench
         var seq = MeasureTickLoop(manager, sequential: true, warmup, measure, out long seqAllocBytes);
 
         double speedup = seq.MedianMs > 0 && par.MedianMs > 0 ? seq.MedianMs / par.MedianMs : 0.0;
-        Console.WriteLine($"{label}");
+        bool forced = manager.State.RegionFaceBuffer.TotalFaceCount * manager.State.GasCount < AtmosphereManager.ParallelMinFaceGasWork;
+        Console.WriteLine(forced ? $"{label}  [below ParallelMinFaceGasWork: 'parallel' runs sequentially]" : label);
         Console.WriteLine($"   parallel   min={par.MinMs,6:F3} ms  median={par.MedianMs,6:F3} ms  p95={par.P95Ms,6:F3} ms  alloc={parAllocBytes,6} B/tick");
         Console.WriteLine($"   sequential min={seq.MinMs,6:F3} ms  median={seq.MedianMs,6:F3} ms  p95={seq.P95Ms,6:F3} ms  alloc={seqAllocBytes,6} B/tick  (par speedup {speedup:F2}x)");
       }
@@ -135,6 +176,7 @@ namespace SolarWeb.Pneuma.Bench
     private static (double MinMs, double MedianMs, double P95Ms) MeasureTickLoop(
         AtmosphereManager manager, bool sequential, int warmup, int measure, out long allocBytesPerTick)
     {
+      EnsureJitWarm();
       AtmosphereManager.SequentialMode = sequential;
       for (int i = 0; i < warmup; i++) manager.Tick(GameTickSeconds);
 

@@ -81,6 +81,17 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     /// </summary>
     public float SentinelCellVolume;
 
+    /// <summary>
+    /// EXPERIMENTAL, off by default. Writes zero flux for any face whose two regions are both
+    /// quiescent (ActiveTicks == 0), instead of computing it. Exists so QuiescentFaceSkipTests can
+    /// measure what that costs in fidelity before anything relies on it: quiescence only means
+    /// pressure and temperature held still, which is not the same as no gas moving (counter-diffusion
+    /// at equal pressure, steady pumped through-flow, sources too slow to cross the threshold).
+    /// </summary>
+    public bool SkipQuiescentFaces;
+    /// <summary>Per region, from SyncAndPrecomputeRegions. Read only when SkipQuiescentFaces.</summary>
+    [ReadOnly] public NativeArray<int> ActiveTicks;
+
     public void Execute(int startIndex, int count)
     {
       // â”€â”€ Phase A: per-face scalars (gas-independent) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -137,6 +148,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           skipMask[j] = -1;
           continue;
         }
+        if (SkipQuiescentFaces && !aSent && !bSent && ActiveTicks[iA] == 0 && ActiveTicks[iB] == 0)
+        {
+          skip[j] = 1;
+          skipMask[j] = -1;
+          continue;
+        }
+
         skip[j] = 0;
         skipMask[j] = 0;
 
