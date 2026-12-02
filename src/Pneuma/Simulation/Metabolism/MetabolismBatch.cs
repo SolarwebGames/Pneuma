@@ -6,6 +6,7 @@ using SolarWeb.Pneuma.GasExchange;
 using SolarWeb.Pneuma.Gas;
 using SolarWeb.Pneuma.Atoms;
 using SolarWeb.Pneuma.Data;
+using SolarWeb.Pneuma.Grid;
 
 namespace SolarWeb.Pneuma.Metabolism
 {
@@ -147,6 +148,74 @@ namespace SolarWeb.Pneuma.Metabolism
       return State.DangerLevels[DangerBufferIndex * stride + regionIdx];
     }
 
+    /// <summary>
+    /// Directly evaluates biological pressure and gas-composition danger for a single region
+    /// from the current grid state. Mirrors <see cref="Jobs.Metabolism.ComputeMetabolismDanger"/>
+    /// so callers (such as breathing-canister engagement) never read a stale zero before the
+    /// first danger scan, immediately after a topology rebuild, or inside an inactive enclosed room.
+    /// </summary>
+    public float ComputeRegionDangerDirect(AtmosphereGrid state, int regIdx)
+    {
+      if (state == null || regIdx < 0 || !state.RegionGasComposition.PressureKpa.IsCreated
+          || regIdx >= state.RegionGasComposition.PressureKpa.Length)
+        return 0f;
+
+      bool isSentinel = regIdx == state.SentinelRegionIndex;
+      bool hasVolume = isSentinel
+        || (state.RegionPhysicsBuffer.RegionVolumes.IsCreated
+            && regIdx < state.RegionPhysicsBuffer.RegionVolumes.Length
+            && state.RegionPhysicsBuffer.RegionVolumes[regIdx] > 0f);
+      if (!hasVolume) return 0f;
+
+      float danger = 0f;
+
+      float pressure = state.RegionGasComposition.PressureKpa[regIdx];
+      var criteria = DangerCriteria;
+      if (pressure < criteria.MinPressure)
+      {
+        float range = criteria.MinPressure - criteria.MinPressureFullDanger;
+        danger = math.max(danger, math.saturate((criteria.MinPressure - pressure) / math.max(0.001f, range)));
+      }
+      else if (pressure > criteria.MaxPressure)
+      {
+        float range = criteria.MaxPressureFullDanger - criteria.MaxPressure;
+        danger = math.max(danger, math.saturate((pressure - criteria.MaxPressure) / math.max(0.001f, range)));
+      }
+
+      if (GasDangerThresholds.IsCreated && state.RegionGasComposition.TotalUMoles.IsCreated
+          && state.RegionGasComposition.uMoles.IsCreated)
+      {
+        long totalUMoles = state.RegionGasComposition.TotalUMoles[regIdx];
+        float invTotal = totalUMoles > 0 ? 1.0f / (float)totalUMoles : 0f;
+        int stride = state.RegionStride;
+        ulong checkMask = RelevantGasMask;
+
+        while (checkMask != 0)
+        {
+          int g = math.tzcnt(checkMask);
+          checkMask &= ~(1UL << g);
+          if (g >= GasCount || g >= GasDangerThresholds.Length) continue;
+
+          long gasUMol = totalUMoles > 0 ? state.RegionGasComposition.uMoles[g * stride + regIdx] : 0L;
+          float currentFrac = gasUMol * invTotal;
+          var threshold = GasDangerThresholds[g];
+
+          if (currentFrac < threshold.MinFraction)
+          {
+            float range = threshold.MinFraction - threshold.MinFullDangerFraction;
+            danger = math.max(danger, math.saturate((threshold.MinFraction - currentFrac) / math.max(0.0001f, range)));
+          }
+          else if (currentFrac > threshold.MaxFraction)
+          {
+            float range = threshold.MaxFullDangerFraction - threshold.MaxFraction;
+            danger = math.max(danger, math.saturate((currentFrac - threshold.MaxFraction) / math.max(0.0001f, range)));
+          }
+        }
+      }
+
+      return danger;
+    }
+
     public void RegisterProvider(int batchIndex, IGasProvider provider)
     {
       if (batchIndex >= 0 && batchIndex < Count)
@@ -166,8 +235,24 @@ namespace SolarWeb.Pneuma.Metabolism
       WorldIndices[entityIdx] = metabolizer.Position;
       Metabolizers[entityIdx] = metabolizer;
       ExternalGasSource[entityIdx] = null;
-      for (int g = 0; g < GasCount; g++) PlasmaStorage[GetGasIndex(entityIdx, g)] = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        int gasIdx = GetGasIndex(entityIdx, g);
+        PlasmaStorage[gasIdx] = 0;
+        LungStorage[gasIdx] = 0;
+        EntityLungNetFlux[gasIdx] = 0;
+      }
       for (int b = 0; b < GlobinCount; b++) GlobinLevels[GetGlobinIndex(entityIdx, b)] = new GlobinState { OccupantGasId = -1 };
+      if (SubscriptionCount > 0 && StageActive.IsCreated)
+      {
+        int stageBase = entityIdx * SubscriptionCount;
+        for (int s = 0; s < SubscriptionCount; s++)
+        {
+          StageActive[stageBase + s] = false;
+          StageJustTriggered[stageBase + s] = false;
+          StageJustReset[stageBase + s] = false;
+        }
+      }
       EntityLungEfficiency[entityIdx] = 1.0f;
       EntityPlasmaExchangeEfficiency[entityIdx] = 1.0f;
       EntityPlasmaFiltrationEfficiency[entityIdx] = 1.0f;

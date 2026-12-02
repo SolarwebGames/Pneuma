@@ -51,6 +51,13 @@ namespace SolarWeb.Pneuma.Metabolism
     private int currentRegionStride = 0;
     private int currentCellStride = 0;
 
+    /// <summary>
+    /// Set whenever danger buffers are re-allocated or a new pawn metabolism batch is added,
+    /// forcing <see cref="Simulation.AtmosphereManager"/> to run biological danger scanning
+    /// on the very next tick instead of waiting for the 4-tick throttle.
+    /// </summary>
+    public bool DangerBuffersDirty { get; set; } = true;
+
     public void InitializeDangerBuffers(int regionStride, int cellStride)
     {
       // Safety: Dispose existing buffers if this is a re-initialization (e.g. after map load/rebuild)
@@ -93,6 +100,7 @@ namespace SolarWeb.Pneuma.Metabolism
       // Reset internal counter and restore criteria for all existing batches after buffer re-initialization
       PawnBatchCount = 0;
       SyncAllBatchesToNative();
+      DangerBuffersDirty = true;
     }
 
     /// <summary>
@@ -218,6 +226,7 @@ namespace SolarWeb.Pneuma.Metabolism
           {
             BatchGasDangerMatrix[matrixBase + g] = pBatch.GasDangerThresholds[g];
           }
+          DangerBuffersDirty = true;
         }
 
         Batches.Add(template.Id, batch);

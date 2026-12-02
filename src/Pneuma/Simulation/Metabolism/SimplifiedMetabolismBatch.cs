@@ -149,6 +149,15 @@ namespace SolarWeb.Pneuma.Metabolism
         }
       }
 
+      // A species' own vital breathing gas is biologically tolerated (not toxic/caustic/interfering)
+      if (VitalGasId >= 0)
+      {
+        GlobalToxWeights[VitalGasId] = 0f;
+        GlobalCausticWeights[VitalGasId] = 0f;
+        GlobalBioInterferenceWeights[VitalGasId] = 0f;
+        GlobalRadWeights[VitalGasId] = 0f;
+      }
+
       // Zero out all stress weights for gases this biology treats as safe
       foreach (string formula in template.SafeGasFormulas)
       {

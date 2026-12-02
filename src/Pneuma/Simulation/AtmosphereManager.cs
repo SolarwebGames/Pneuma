@@ -460,8 +460,12 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Branch A: Danger Scanning
 			ticksSinceBiologicalDangerUpdate++;
-			bool updateBiological = ticksSinceBiologicalDangerUpdate >= 4;
-			if (updateBiological) ticksSinceBiologicalDangerUpdate = 0;
+			bool updateBiological = ticksSinceBiologicalDangerUpdate >= 4 || Metabolism.DangerBuffersDirty;
+			if (updateBiological)
+			{
+				ticksSinceBiologicalDangerUpdate = 0;
+				Metabolism.DangerBuffersDirty = false;
+			}
 
 			stageStart = Logging.TickProfiler.Begin();
 			Trace("DangerScan");
