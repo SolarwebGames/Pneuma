@@ -56,6 +56,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceMaxPumpPressureKpa = State.DynamicFaces.MaxPumpPressureKpa.AsArray(),
         FaceRegulatorKpa = State.DynamicFaces.RegulatorKpa.AsArray(),
+        FaceRegulatorMode = State.DynamicFaces.RegulatorMode.AsArray(),
 
         FaceWindExposureX = State.DynamicFaces.WindExposureX.AsArray(),
         FaceWindExposureZ = State.DynamicFaces.WindExposureZ.AsArray(),

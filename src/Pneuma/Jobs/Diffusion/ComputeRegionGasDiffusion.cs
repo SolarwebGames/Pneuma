@@ -46,6 +46,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
+    /// <summary>Per-face <see cref="SolarWeb.Pneuma.Data.RegulatorModes"/>: how FaceRegulatorKpa limits flow.</summary>
+    [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
 
     // Ports under a vessel's liquid pass liquid (AccumulateRegionDiffusionFlux), not gas. Left
     // unassigned for dynamic faces, which join rooms.
@@ -425,7 +427,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
                 bool canPass = (gasDiameter >= pMinDia[k]) & (gasDiameter <= pMaxDia[k]);
                 if (canPass)
                 {
-                  fv = ApplyRegulator(fv, maxRegP, faceA[k], faceB[k], fracAs[k], fracBs[k]);
+                  fv = ApplyRegulator(fv, maxRegP, FaceRegulatorMode[startIndex + k], faceA[k], faceB[k], fracAs[k], fracBs[k]);
                   gasFlux[k] = fv;
                 }
               }
@@ -504,7 +506,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           float maxRegP = pRegKpa[j];
           if (maxRegP >= 0f && fluxVal != 0f)
           {
-            fluxVal = ApplyRegulator(fluxVal, maxRegP, iA, iB, fracA, fracB);
+            fluxVal = ApplyRegulator(fluxVal, maxRegP, FaceRegulatorMode[startIndex + j], iA, iB, fracA, fracB);
           }
 
           gasFlux[j] = fluxVal * mask;
@@ -512,8 +514,29 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       }
     }
 
-    private float ApplyRegulator(float fluxVal, float maxRegP, int iA, int iB, float fracA, float fracB)
+    private float ApplyRegulator(float fluxVal, float maxRegP, byte mode, int iA, int iB, float fracA, float fracB)
     {
+      if (mode == SolarWeb.Pneuma.Data.RegulatorModes.HoldSource)
+      {
+        // Relief / back-pressure: the sending side only gives up what it holds above the setpoint.
+        int iSrc = (fluxVal > 0f) ? iA : iB;
+        float pSrc = PressureKpa[iSrc];
+        if (pSrc <= maxRegP)
+          return 0f;
+
+        float denomSrc = RegionInvVolConst[iSrc] * TemperatureK[iSrc];
+        if (denomSrc > 1e-6f)
+        {
+          float uMolesAbove = (pSrc - maxRegP) * 1000f / denomSrc * 1_000_000f;
+          float srcFracH = (fluxVal > 0f) ? fracA : fracB;
+          float limitH = (uMolesAbove * 0.25f * srcFracH) / (float)GetFaceCount(iSrc);
+          fluxVal = (fluxVal > 0f)
+              ? math.min(fluxVal, math.max(0f, limitH))
+              : math.max(fluxVal, math.min(0f, -limitH));
+        }
+        return fluxVal;
+      }
+
       int iDest = (fluxVal > 0f) ? iB : iA;
       float pDest = PressureKpa[iDest];
 

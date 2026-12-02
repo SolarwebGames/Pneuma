@@ -34,6 +34,7 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> FaceActivePumpRate;
     public NativeArray<float> FaceMaxPumpPressureKpa;
     public NativeArray<float> FaceRegulatorKpa;
+    public NativeArray<byte> FaceRegulatorMode;
     /// <summary>Port depth on each side, 0 at the top of a vessel to 1 at the bottom. See RegionFaceLink.PortDepthA.</summary>
     public NativeArray<float> FacePortDepthA;
     public NativeArray<float> FacePortDepthB;
@@ -88,6 +89,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceActivePumpRate.Resize(faceStride);
       FaceMaxPumpPressureKpa.Resize(faceStride);
       FaceRegulatorKpa.Resize(faceStride);
+      FaceRegulatorMode.Resize(faceStride);
       FacePortDepthA.Resize(faceStride);
       FacePortDepthB.Resize(faceStride);
       FaceMaxPressureDeltaKpa.Resize(faceStride);
@@ -131,6 +133,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceActivePumpRate.SafeDispose();
       FaceMaxPumpPressureKpa.SafeDispose();
       FaceRegulatorKpa.SafeDispose();
+      FaceRegulatorMode.SafeDispose();
       FacePortDepthA.SafeDispose();
       FacePortDepthB.SafeDispose();
       FaceMaxPressureDeltaKpa.SafeDispose();

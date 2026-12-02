@@ -23,6 +23,7 @@ namespace SolarWeb.Pneuma.Grid
     public NativeList<float> ActivePumpRate;
     public NativeList<float> MaxPumpPressureKpa;
     public NativeList<float> RegulatorKpa;
+    public NativeList<byte> RegulatorMode;
     public NativeList<float> WindExposureX;
     public NativeList<float> WindExposureZ;
     public NativeList<float> FacePressureOffsetKpa;
@@ -60,6 +61,7 @@ namespace SolarWeb.Pneuma.Grid
       ActivePumpRate = new NativeList<float>(initialCapacity, Allocator.Persistent);
       MaxPumpPressureKpa = new NativeList<float>(initialCapacity, Allocator.Persistent);
       RegulatorKpa = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      RegulatorMode = new NativeList<byte>(initialCapacity, Allocator.Persistent);
       WindExposureX = new NativeList<float>(initialCapacity, Allocator.Persistent);
       WindExposureZ = new NativeList<float>(initialCapacity, Allocator.Persistent);
       FacePressureOffsetKpa = new NativeList<float>(initialCapacity, Allocator.Persistent);
@@ -110,6 +112,7 @@ namespace SolarWeb.Pneuma.Grid
       Accumulate(ActivePumpRate.Length, ref minLen, ref maxLen);
       Accumulate(MaxPumpPressureKpa.Length, ref minLen, ref maxLen);
       Accumulate(RegulatorKpa.Length, ref minLen, ref maxLen);
+      Accumulate(RegulatorMode.Length, ref minLen, ref maxLen);
       Accumulate(WindExposureX.Length, ref minLen, ref maxLen);
       Accumulate(WindExposureZ.Length, ref minLen, ref maxLen);
       Accumulate(FacePressureOffsetKpa.Length, ref minLen, ref maxLen);
@@ -135,6 +138,7 @@ namespace SolarWeb.Pneuma.Grid
       if (ActivePumpRate.Length > minLen) ActivePumpRate.Resize(minLen, opt);
       if (MaxPumpPressureKpa.Length > minLen) MaxPumpPressureKpa.Resize(minLen, opt);
       if (RegulatorKpa.Length > minLen) RegulatorKpa.Resize(minLen, opt);
+      if (RegulatorMode.Length > minLen) RegulatorMode.Resize(minLen, opt);
       if (WindExposureX.Length > minLen) WindExposureX.Resize(minLen, opt);
       if (WindExposureZ.Length > minLen) WindExposureZ.Resize(minLen, opt);
       if (FacePressureOffsetKpa.Length > minLen) FacePressureOffsetKpa.Resize(minLen, opt);
@@ -168,6 +172,7 @@ namespace SolarWeb.Pneuma.Grid
       if (ActivePumpRate.IsCreated) ActivePumpRate.Dispose();
       if (MaxPumpPressureKpa.IsCreated) MaxPumpPressureKpa.Dispose();
       if (RegulatorKpa.IsCreated) RegulatorKpa.Dispose();
+      if (RegulatorMode.IsCreated) RegulatorMode.Dispose();
       if (WindExposureX.IsCreated) WindExposureX.Dispose();
       if (WindExposureZ.IsCreated) WindExposureZ.Dispose();
       if (FacePressureOffsetKpa.IsCreated) FacePressureOffsetKpa.Dispose();

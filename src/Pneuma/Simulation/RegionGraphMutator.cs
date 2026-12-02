@@ -605,6 +605,7 @@ namespace SolarWeb.Pneuma.Simulation
           State.DynamicFaces.ActivePumpRate.Add(0f);
           State.DynamicFaces.MaxPumpPressureKpa.Add(0f);
           State.DynamicFaces.RegulatorKpa.Add(-1f);
+          State.DynamicFaces.RegulatorMode.Add(0);
           State.DynamicFaces.WindExposureX.Add(0f);
           State.DynamicFaces.WindExposureZ.Add(0f);
           State.DynamicFaces.FacePressureOffsetKpa.Add(0f);
@@ -749,6 +750,7 @@ namespace SolarWeb.Pneuma.Simulation
             State.DynamicFaces.ActivePumpRate.Add(0f);
             State.DynamicFaces.MaxPumpPressureKpa.Add(0f);
             State.DynamicFaces.RegulatorKpa.Add(-1f);
+          State.DynamicFaces.RegulatorMode.Add(0);
             State.DynamicFaces.WindExposureX.Add(0f);
             State.DynamicFaces.WindExposureZ.Add(0f);
             State.DynamicFaces.FacePressureOffsetKpa.Add(0f);
@@ -1378,6 +1380,7 @@ namespace SolarWeb.Pneuma.Simulation
           State.DynamicFaces.ActivePumpRate[ni] = 0f;
           State.DynamicFaces.MaxPumpPressureKpa[ni] = State.DynamicFaces.MaxPumpPressureKpa[k];
           State.DynamicFaces.RegulatorKpa[ni] = State.DynamicFaces.RegulatorKpa[k];
+          State.DynamicFaces.RegulatorMode[ni] = State.DynamicFaces.RegulatorMode[k];
           State.DynamicFaces.WindExposureX[ni] = 0f;
           State.DynamicFaces.WindExposureZ[ni] = 0f;
           State.DynamicFaces.FacePressureOffsetKpa[ni] = State.DynamicFaces.FacePressureOffsetKpa[k];

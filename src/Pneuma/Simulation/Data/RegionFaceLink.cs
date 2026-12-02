@@ -31,6 +31,13 @@ namespace SolarWeb.Pneuma.Data
 		/// </summary>
 		public float MaxPumpPressureKpa = 0f;
 		public float RegulatorKpa = -1f;
+		/// <summary>
+		/// How <see cref="RegulatorKpa"/> is applied: <see cref="RegulatorModes.CapDestination"/> (the
+		/// default) stops flow once the receiving side reaches it; <see cref="RegulatorModes.HoldSource"/>
+		/// (a relief / back-pressure valve) only lets flow while the sending side is above it, and only
+		/// enough to bring it down to it.
+		/// </summary>
+		public byte RegulatorMode = RegulatorModes.CapDestination;
 
 		/// <summary>
 		/// How far down its vessel this face's port sits on the RegionA side: 0 at the top (the

@@ -203,6 +203,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionFaceBuffer.FaceActivePumpRate[f] = link.ActivePumpRate;
         newGrid.RegionFaceBuffer.FaceMaxPumpPressureKpa[f] = link.MaxPumpPressureKpa;
         newGrid.RegionFaceBuffer.FaceRegulatorKpa[f] = link.RegulatorKpa;
+        newGrid.RegionFaceBuffer.FaceRegulatorMode[f] = link.RegulatorMode;
         newGrid.RegionFaceBuffer.FacePortDepthA[f] = link.PortDepthA;
         newGrid.RegionFaceBuffer.FacePortDepthB[f] = link.PortDepthB;
         newGrid.RegionFaceBuffer.FaceWindExposureX[f] = link.WindExposureX;
@@ -814,7 +815,7 @@ namespace SolarWeb.Pneuma.Simulation
       }
     }
 
-    public static void UpdateRegionFaceProperties(AtmosphereGrid grid, int faceIdx, float permeability, float thermalConductivity, float minColDia, float maxColDia, sbyte flowDir, float pumpRate, float maxPumpPressureKpa = 0f, float regulatorKpa = -1f, float radiativeConductivity = 0f)
+    public static void UpdateRegionFaceProperties(AtmosphereGrid grid, int faceIdx, float permeability, float thermalConductivity, float minColDia, float maxColDia, sbyte flowDir, float pumpRate, float maxPumpPressureKpa = 0f, float regulatorKpa = -1f, float radiativeConductivity = 0f, byte regulatorMode = RegulatorModes.CapDestination)
     {
       grid.RegionFaceBuffer.FaceGasPermeability[faceIdx] = permeability;
       grid.RegionFaceBuffer.FaceThermalConductivity[faceIdx] = thermalConductivity;
@@ -825,6 +826,7 @@ namespace SolarWeb.Pneuma.Simulation
       grid.RegionFaceBuffer.FaceActivePumpRate[faceIdx] = pumpRate;
       grid.RegionFaceBuffer.FaceMaxPumpPressureKpa[faceIdx] = maxPumpPressureKpa;
       grid.RegionFaceBuffer.FaceRegulatorKpa[faceIdx] = regulatorKpa;
+      grid.RegionFaceBuffer.FaceRegulatorMode[faceIdx] = regulatorMode;
 
       int regA = grid.RegionFaceBuffer.FaceRegionA[faceIdx];
       int regB = grid.RegionFaceBuffer.FaceRegionB[faceIdx];

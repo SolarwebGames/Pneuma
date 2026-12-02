@@ -22,6 +22,7 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
     [ReadOnly] public NativeArray<float> FaceSurfaceArea;
 
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
+    [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
 
     [ReadOnly] public NativeArray<int> RegionFaceCounts;
     [ReadOnly] public NativeArray<int> DynRegionFaceCount;
@@ -66,7 +67,18 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
       float maxOutputKpa = FaceRegulatorKpa[fIdx];
       if (maxOutputKpa >= 0f)
       {
-        if (pA > maxOutputKpa) pA = maxOutputKpa;
+        if (FaceRegulatorMode[fIdx] == SolarWeb.Pneuma.Data.RegulatorModes.HoldSource)
+        {
+          // Relief / back-pressure: shut until the inlet rises above the setpoint.
+          if (pA <= maxOutputKpa)
+          {
+            FaceLimitedVel[fIdx] = 0f;
+            FaceMaxSafeAdvection[fIdx] = 0f;
+            FaceCombinedTFactor[fIdx] = 0f;
+            return;
+          }
+        }
+        else if (pA > maxOutputKpa) pA = maxOutputKpa;
       }
 
       float totalMolesA = TotalUMoles[iA];

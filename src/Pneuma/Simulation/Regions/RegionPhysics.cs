@@ -144,6 +144,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceGasPermeability = State.DynamicFaces.GasPermeability.AsArray(),
         FaceRegulatorKpa = State.DynamicFaces.RegulatorKpa.AsArray(),
+        FaceRegulatorMode = State.DynamicFaces.RegulatorMode.AsArray(),
         FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
         RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
         DynRegionFaceCount = State.DynamicRegions.FaceCount,
@@ -177,6 +178,7 @@ namespace SolarWeb.Pneuma.Simulation
 
         FaceGasPermeability = State.RegionFaceBuffer.FaceGasPermeability,
         FaceRegulatorKpa = State.RegionFaceBuffer.FaceRegulatorKpa,
+        FaceRegulatorMode = State.RegionFaceBuffer.FaceRegulatorMode,
         FaceSurfaceArea = State.RegionFaceBuffer.FaceSurfaceArea,
         RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
         DynRegionFaceCount = State.DynamicRegions.FaceCount,

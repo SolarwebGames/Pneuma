@@ -63,6 +63,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
+    [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
 
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingGasDelta;
     [NativeDisableParallelForRestriction] public NativeArray<long> PendingLiquidDelta;
@@ -306,7 +307,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       if (IsSettled(src)) return;
 
       float reg = FaceRegulatorKpa[fIdx];
-      if (reg >= 0f && PressureKpa[dst] >= reg) return;
+      if (reg >= 0f && (FaceRegulatorMode[fIdx] == SolarWeb.Pneuma.Data.RegulatorModes.HoldSource
+          ? PressureKpa[src] <= reg
+          : PressureKpa[dst] >= reg)) return;
 
       float srcLiquidVol = SourceLiquidVolume(src);
       if (srcLiquidVol <= 0f) return;

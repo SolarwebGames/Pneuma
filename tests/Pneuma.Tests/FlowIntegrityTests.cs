@@ -171,6 +171,71 @@ namespace SolarWeb.Pneuma.Tests
     }
 
     [Test]
+    public void ReliefValve_HoldSource_DrainsInletDownToSetpointOnly()
+    {
+      // A one-way face whose regulator holds its source side (RegulatorModes.HoldSource) is a relief /
+      // back-pressure valve: an over-pressured inlet spills into the outlet until it is back at the
+      // setpoint, and never below it, however low the outlet sits.
+      var face = ReliefFace(setpointKpa: 300f);
+      AtmosphereGrid grid;
+      using (var manager = CreateSim(out grid, face, volumeA: 6.1f, volumeB: 250f))
+      {
+        const long inletN2 = 1_000_000_000L;   // ~400 kPa in 6.1 m3
+        const long outletN2 = 10_000_000_000L; // ~100 kPa in 250 m3
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionA)] = inletN2;
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionB)] = outletN2;
+        grid.RecalculateRegionPressure(RegionA);
+        grid.RecalculateRegionPressure(RegionB);
+
+        Run(manager, seconds: 100f);
+
+        float inletKpa = grid.RegionGasComposition.PressureKpa[RegionA];
+        long a = grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionA)];
+        long b = grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionB)];
+
+        Assert.Less(inletKpa, 310f, $"The relief valve should bleed the inlet down to its setpoint. Inlet: {inletKpa} kPa");
+        Assert.GreaterOrEqual(inletKpa, 298f, $"The relief valve must not drain the inlet below its setpoint. Inlet: {inletKpa} kPa");
+        Assert.AreEqual(inletN2 + outletN2, a + b, "Total mass must be conserved exactly.");
+      }
+    }
+
+    [Test]
+    public void ReliefValve_HoldSource_StaysShutBelowSetpoint()
+    {
+      var face = ReliefFace(setpointKpa: 300f);
+      AtmosphereGrid grid;
+      using (var manager = CreateSim(out grid, face, volumeA: 6.1f, volumeB: 250f))
+      {
+        const long inletN2 = 625_000_000L;     // ~250 kPa in 6.1 m3: below the setpoint
+        const long outletN2 = 10_000_000_000L; // ~100 kPa in 250 m3
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionA)] = inletN2;
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionB)] = outletN2;
+        grid.RecalculateRegionPressure(RegionA);
+        grid.RecalculateRegionPressure(RegionB);
+
+        Run(manager, seconds: 100f);
+
+        Assert.AreEqual(inletN2, grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(N2, RegionA)],
+            "Below its setpoint a relief valve passes nothing, even with a far lower outlet.");
+      }
+    }
+
+    private static RegionFaceLink ReliefFace(float setpointKpa) => new RegionFaceLink
+    {
+      RegionA = RegionA, // inlet
+      RegionB = RegionB, // outlet
+      FaceType = 0,      // wall: see InputValve_BackPressureRegulator_StopsFillAtSetpoint
+      TotalPermeability = 0.5f,
+      TotalConductance = 0f,
+      TotalSurfaceArea = 1f,
+      FlowDirection = 1, // A -> B only
+      RegulatorKpa = setpointKpa,
+      RegulatorMode = RegulatorModes.HoldSource,
+      MinCollisionDiameter = 0f,
+      MaxCollisionDiameter = float.MaxValue
+    };
+
+    [Test]
     public void PumpWork_LevelOrDownhill_GeneratesNoHeat()
     {
       // maxPumpPressure must be a real pump head: CalculatePumpWorkJ returns 0 outright when it is
