@@ -73,7 +73,12 @@ namespace SolarWeb.Pneuma.Jobs.GasExchange
           // 2. Load next gas state
           currentGasId = nextGasId;
           gasFluxSum = 0;
-          gasAvailable = isSentinel ? long.MaxValue : RegionUMoles[(currentGasId * RegionStride) + regIdx];
+          // Outdoors the ambient atmosphere is an unlimited reservoir, but only of the gases it
+          // actually contains (the sentinel region holds one cell of it). Treating every gas as
+          // available let a generator burn O2 from Ketha's oxygen-free air.
+          gasAvailable = isSentinel
+              ? (RegionUMoles[(currentGasId * RegionStride) + SentinelRegionIndex] > 0 ? long.MaxValue : 0)
+              : RegionUMoles[(currentGasId * RegionStride) + regIdx];
         }
 
         if (!IsActive[exIdx])

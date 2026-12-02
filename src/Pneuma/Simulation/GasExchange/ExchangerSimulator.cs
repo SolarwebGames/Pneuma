@@ -134,10 +134,10 @@ namespace SolarWeb.Pneuma.Simulation
         GlobalIndexLookup = buf.GlobalIndexLookup
       }.Schedule(buf.Count, 64, default);
 
-      // D. Find Batches
+      // D. Find Batches (must read newly sorted keys from SortKeys_B, not unsorted SortKeys)
       var batchHandle = new FindRegionBatches
       {
-        Keys = buf.SortKeys,
+        Keys = buf.SortKeys_B,
         ExchangerCount = buf.Count,
         SentinelRegionIndex = State.SentinelRegionIndex,
         BatchRegionIndices = buf.BatchRegionIndices,

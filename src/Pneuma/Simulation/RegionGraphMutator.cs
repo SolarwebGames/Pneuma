@@ -461,8 +461,33 @@ namespace SolarWeb.Pneuma.Simulation
       int worldIdx = req.WorldIdx;
       int parentRegIdx = State.GridLookups.WorldToRegionIndex[worldIdx];
 
-      // Already dynamic or invalid — skip
-      if (parentRegIdx < 0 || parentRegIdx >= State.SimRegionCount)
+      if (parentRegIdx < 0)
+        return;
+
+      if (parentRegIdx >= State.DynamicRegionPoolStart && parentRegIdx < State.SentinelRegionIndex)
+      {
+        int dynGasIdx = State.GetRegionUMoleIndex(req.GasId, parentRegIdx);
+        long prevTotal = State.RegionGasComposition.TotalUMoles[parentRegIdx];
+        long newTotal = prevTotal + req.AmountUMol;
+        State.RegionGasComposition.uMoles[dynGasIdx] += req.AmountUMol;
+        State.RegionGasComposition.TotalUMoles[parentRegIdx] = newTotal;
+
+        if (newTotal > 0)
+        {
+          float prevT = State.RegionPhysicsBuffer.TemperatureK[parentRegIdx];
+          State.RegionPhysicsBuffer.TemperatureK[parentRegIdx] =
+            (float)(((prevT * (double)prevTotal) + (req.TemperatureK * (double)req.AmountUMol)) / newTotal);
+        }
+
+        if (State.RegionStates.IsActive.IsCreated && parentRegIdx < State.RegionStates.IsActive.Length)
+        {
+          State.RegionStates.IsActive[parentRegIdx] = true;
+          State.RegionStates.ActiveTicks[parentRegIdx] = Math.Max(State.RegionStates.ActiveTicks[parentRegIdx], 60);
+        }
+        return;
+      }
+
+      if (parentRegIdx >= State.SimRegionCount)
         return;
 
       int slot = FindFreeSlot();
