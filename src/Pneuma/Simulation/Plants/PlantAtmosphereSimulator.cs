@@ -194,7 +194,19 @@ namespace SolarWeb.Pneuma.Simulation
         PlantNetFlux = state.RegionGasComposition.PlantNetFlux,
         RegionUMoles = state.RegionGasComposition.uMoles,
         RegionLiquidUMoles = state.LiquidComposition.uMoles,
-        TranspiredGasMask = registry.TranspiredGasMask
+        TranspiredGasMask = registry.TranspiredGasMask,
+
+        TemperatureK = state.RegionPhysicsBuffer.TemperatureK,
+        TotalUMoles = state.RegionGasComposition.TotalUMoles,
+        PressureKpa = state.RegionGasComposition.PressureKpa,
+        RegionVolumes = state.RegionPhysicsBuffer.RegionVolumes,
+        MixtureMolarCp = state.RegionPhysicsBuffer.MixtureMolarCp,
+        CondensedHeatCapacity = state.RegionPhysicsBuffer.CondensedHeatCapacity,
+        AntoineA = gasData.AntoineA,
+        AntoineB = gasData.AntoineB,
+        AntoineC = gasData.AntoineC,
+        MolarHeatCapacityCv = gasData.MolarHeatCapacityCv,
+        CondensedMolarHeatCapacity = gasData.CondensedMolarHeatCapacity
       };
 
       return applyJob.ScheduleOrRun(state.GasCount, math.max(1, state.GasCount / 8), accHandle);

@@ -1,4 +1,5 @@
 using SolarWeb.Pneuma.Compiler;
+using SolarWeb.Pneuma.MathA;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -25,6 +26,10 @@ namespace SolarWeb.Pneuma.Jobs.Plants
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
   public struct ApplyPlantFlux : IJobParallelFor
   {
+    private const float R_Constant = 8.314462618f;
+    private const float Ln10 = 2.302585093f;
+    private const float LatentReferenceK = 298.15f;
+
     public int RegionStride;
     public int LiveRegionEnd;
     public int SentinelRegionIndex;
@@ -41,17 +46,36 @@ namespace SolarWeb.Pneuma.Jobs.Plants
 
     /// <summary>
     /// Per gas, 1 for transpired outputs (water). Those land as liquid on the leaf region — water at
-    /// the leaf surface — and ComputePhaseTransitions evaporates them toward saturation, charging the
-    /// latent heat to the room. Emitting them straight into the gas skipped that charge, and once the
-    /// air saturated the condensing surplus released latent heat that had never been paid: a sealed
-    /// greenhouse heated by ~44 kJ per mole transpired (22 C to 46 C in a day). Optional.
+    /// the leaf surface — and ComputePhaseTransitions evaporates them toward saturation. When the
+    /// optional thermal/Antoine buffers below are bound, the radiant light energy driving lit
+    /// transpiration is credited up to the saturation deficit so undersaturated greenhouses do not
+    /// suffer uncompensated evaporative cooling, while saturated sealed rooms receive 0 J and cannot
+    /// runaway-heat.
     /// </summary>
     [ReadOnly] public NativeArray<byte> TranspiredGasMask;
+
+    // Optional thermal + Antoine buffers for crediting absorbed light energy on undersaturated transpiration.
+    [NativeDisableParallelForRestriction] public NativeArray<float> TemperatureK;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> PressureKpa;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+    [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
+    [ReadOnly] public NativeArray<float> AntoineA;
+    [ReadOnly] public NativeArray<float> AntoineB;
+    [ReadOnly] public NativeArray<float> AntoineC;
+    [ReadOnly] public NativeArray<float> MolarHeatCapacityCv;
+    [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity;
 
     public void Execute(int gasId)
     {
       int baseIdx = gasId * RegionStride;
       int end = LiveRegionEnd > 0 ? math.min(LiveRegionEnd, RegionStride) : RegionStride;
+      bool canCreditTranspirationLight =
+          TemperatureK.IsCreated && TotalUMoles.IsCreated && PressureKpa.IsCreated
+          && RegionVolumes.IsCreated && MixtureMolarCp.IsCreated
+          && AntoineA.IsCreated && AntoineB.IsCreated && AntoineC.IsCreated
+          && gasId < AntoineA.Length && AntoineA[gasId] != 0f;
 
       for (int r = 0; r < end; r++)
       {
@@ -76,6 +100,41 @@ namespace SolarWeb.Pneuma.Jobs.Plants
             && gasId < TranspiredGasMask.Length && TranspiredGasMask[gasId] != 0)
         {
           RegionLiquidUMoles[idx] += flux;
+
+          if (canCreditTranspirationLight)
+          {
+            long totalUMol = TotalUMoles[r];
+            float pressureKpa = PressureKpa[r];
+            if (totalUMol > 0 && pressureKpa > 0f)
+            {
+              float tempK = TemperatureK[r];
+              float tClamped = math.max(tempK, 1f);
+              float denomT = AntoineC[gasId] + tClamped;
+              if (denomT > 1e-3f)
+              {
+                float pSatKpa = math.pow(10f, AntoineA[gasId] - AntoineB[gasId] / denomT) * 100f;
+                float dpPerUMol = pressureKpa / (float)totalUMol;
+                float pActual = (float)RegionUMoles[idx] * dpPerUMol;
+                float dP = pSatKpa - pActual;
+                if (dP > 0f && dpPerUMol > 1e-12f)
+                {
+                  float deficitUMol = dP / dpPerUMol;
+                  float creditedUMol = math.min((float)flux, deficitUMol);
+                  if (creditedUMol > 0f)
+                  {
+                    float cVapor = MolarHeatCapacityCv.IsCreated ? MolarHeatCapacityCv[gasId] : 0f;
+                    float cLiquid = CondensedMolarHeatCapacity.IsCreated ? CondensedMolarHeatCapacity[gasId] : cVapor;
+                    float latentRef = AntoineB[gasId] * R_Constant * Ln10 + (cLiquid - cVapor) * LatentReferenceK;
+                    float latent = math.max(0.1f * AntoineB[gasId] * R_Constant * Ln10, latentRef + (cVapor - cLiquid) * tClamped);
+                    float joules = creditedUMol * 1e-6f * latent;
+                    float condensedJK = CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[r] : 0f;
+                    ThermalMath.ApplyHeat(ref tempK, (float)totalUMol, RegionVolumes[r], MixtureMolarCp[r], joules, condensedCapacity: condensedJK);
+                    TemperatureK[r] = tempK;
+                  }
+                }
+              }
+            }
+          }
           continue;
         }
 

@@ -245,6 +245,156 @@ namespace SolarWeb.Pneuma.Tests
       Assert.AreEqual(expected, scale, expected * 2e-3f);
     }
 
+    [Test]
+    public void Transpiration_InUndersaturatedRoom_LightCreditBalancesEvaporation()
+    {
+      // Regression: in an undersaturated greenhouse with dehumidifiers, emitting transpired H2O
+      // as liquid and evaporating it in ComputePhaseTransitions without crediting the driving
+      // light energy created a -29 kW swamp-cooler cold pocket.
+      const int stride = 4;
+      const int reg = 0;
+      const int gasCount = 2; // 0 = N2, 1 = H2O
+      const int h2o = 1;
+
+      var plantFlux = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var gasUMoles = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var liqUMoles = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var totalUMoles = new NativeArray<long>(stride, Allocator.TempJob);
+      var pressureKpa = new NativeArray<float>(stride, Allocator.TempJob);
+      var tempK = new NativeArray<float>(stride, Allocator.TempJob);
+      var volumes = new NativeArray<float>(stride, Allocator.TempJob);
+      var mixCp = new NativeArray<float>(stride, Allocator.TempJob);
+      var condCap = new NativeArray<float>(stride, Allocator.TempJob);
+      var mask = new NativeArray<byte>(gasCount, Allocator.TempJob);
+      var antA = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var antB = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var antC = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var cv = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var condCv = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var active = new NativeArray<int>(1, Allocator.TempJob);
+      try
+      {
+      gasUMoles[0 * stride + reg] = 6_000_000_000L; // 6000 mol N2
+      gasUMoles[h2o * stride + reg] = 30_000_000L;  // 30 mol H2O (~0.38 kPa << 2.34 kPa sat at 20C)
+      totalUMoles[reg] = 6_030_000_000L;
+      pressureKpa[reg] = 75f;
+      tempK[reg] = 293.15f;
+      volumes[reg] = 190f;
+      mixCp[reg] = 29.1f;
+      mask[h2o] = 1;
+      antA[h2o] = 5.40221f; antB[h2o] = 1838.675f; antC[h2o] = -31.737f;
+      cv[h2o] = 25.3f; condCv[h2o] = 74.8f;
+      active[0] = reg;
+
+      plantFlux[h2o * stride + reg] = 50_000L; // 0.05 mol transpired per sim tick
+
+      float startT = tempK[reg];
+      for (int step = 0; step < 30; step++)
+      {
+        new ApplyPlantFlux
+        {
+          RegionStride = stride, LiveRegionEnd = 1, SentinelRegionIndex = stride - 1,
+          PlantNetFlux = plantFlux, RegionUMoles = gasUMoles, RegionLiquidUMoles = liqUMoles,
+          TranspiredGasMask = mask,
+          TemperatureK = tempK, TotalUMoles = totalUMoles, PressureKpa = pressureKpa,
+          RegionVolumes = volumes, MixtureMolarCp = mixCp, CondensedHeatCapacity = condCap,
+          AntoineA = antA, AntoineB = antB, AntoineC = antC,
+          MolarHeatCapacityCv = cv, CondensedMolarHeatCapacity = condCv
+        }.Execute(h2o);
+
+        totalUMoles[reg] = gasUMoles[0 * stride + reg] + gasUMoles[h2o * stride + reg];
+
+        new SolarWeb.Pneuma.Jobs.PhaseTransition.ComputePhaseTransitions
+        {
+          ActiveRegionIndices = active, TotalUMoles = totalUMoles, PressureKpa = pressureKpa,
+          TemperatureK = tempK, AntoineA = antA, AntoineB = antB, AntoineC = antC,
+          MolarHeatCapacityCv = cv, CondensedMolarHeatCapacity = condCv,
+          MixtureMolarCp = mixCp, CondensedHeatCapacity = condCap, RegionVolumes = volumes,
+          GasUMoles = gasUMoles, LiquidUMoles = liqUMoles,
+          GasCount = gasCount, RegionStride = stride, SentinelIndex = stride - 1,
+          TimeStep = 1f / 15f, EvaporationRate = 5f, CondensationRate = 5f
+        }.Execute(0);
+      }
+
+      Assert.That(Math.Abs(tempK[reg] - startT), Is.LessThan(0.5f),
+          $"Undersaturated transpiration + evaporation should remain nearly thermally neutral; drifted {tempK[reg] - startT:+0.00;-0.00} K.");
+      }
+      finally
+      {
+        plantFlux.Dispose(); gasUMoles.Dispose(); liqUMoles.Dispose(); totalUMoles.Dispose();
+        pressureKpa.Dispose(); tempK.Dispose(); volumes.Dispose(); mixCp.Dispose();
+        condCap.Dispose(); mask.Dispose(); antA.Dispose(); antB.Dispose(); antC.Dispose();
+        cv.Dispose(); condCv.Dispose(); active.Dispose();
+      }
+    }
+
+    [Test]
+    public void Transpiration_InSaturatedSealedRoom_DoesNotOverheat()
+    {
+      // Regression: once a sealed room with no dehumidifier reaches 100% RH, crediting light
+      // energy for non-evaporating liquid would overheat the room. Credit must drop to 0 J.
+      const int stride = 4;
+      const int reg = 0;
+      const int gasCount = 2;
+      const int h2o = 1;
+
+      var plantFlux = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var gasUMoles = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var liqUMoles = new NativeArray<long>(gasCount * stride, Allocator.TempJob);
+      var totalUMoles = new NativeArray<long>(stride, Allocator.TempJob);
+      var pressureKpa = new NativeArray<float>(stride, Allocator.TempJob);
+      var tempK = new NativeArray<float>(stride, Allocator.TempJob);
+      var volumes = new NativeArray<float>(stride, Allocator.TempJob);
+      var mixCp = new NativeArray<float>(stride, Allocator.TempJob);
+      var condCap = new NativeArray<float>(stride, Allocator.TempJob);
+      var mask = new NativeArray<byte>(gasCount, Allocator.TempJob);
+      var antA = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var antB = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var antC = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var cv = new NativeArray<float>(gasCount, Allocator.TempJob);
+      var condCv = new NativeArray<float>(gasCount, Allocator.TempJob);
+      try
+      {
+      // Saturated at 20 C: P_sat ~ 2.34 kPa -> ~2.4% of 100 kPa = 144 mol H2O in 6000 mol air.
+      gasUMoles[0 * stride + reg] = 5_850_000_000L;
+      gasUMoles[h2o * stride + reg] = 150_000_000L; // 2.5 kPa > 2.34 kPa (saturated)
+      totalUMoles[reg] = 6_000_000_000L;
+      pressureKpa[reg] = 100f;
+      tempK[reg] = 293.15f;
+      volumes[reg] = 190f;
+      mixCp[reg] = 29.1f;
+      mask[h2o] = 1;
+      antA[h2o] = 5.40221f; antB[h2o] = 1838.675f; antC[h2o] = -31.737f;
+      cv[h2o] = 25.3f; condCv[h2o] = 74.8f;
+
+      plantFlux[h2o * stride + reg] = 50_000L;
+
+      float startT = tempK[reg];
+      new ApplyPlantFlux
+      {
+        RegionStride = stride, LiveRegionEnd = 1, SentinelRegionIndex = stride - 1,
+        PlantNetFlux = plantFlux, RegionUMoles = gasUMoles, RegionLiquidUMoles = liqUMoles,
+        TranspiredGasMask = mask,
+        TemperatureK = tempK, TotalUMoles = totalUMoles, PressureKpa = pressureKpa,
+        RegionVolumes = volumes, MixtureMolarCp = mixCp, CondensedHeatCapacity = condCap,
+        AntoineA = antA, AntoineB = antB, AntoineC = antC,
+        MolarHeatCapacityCv = cv, CondensedMolarHeatCapacity = condCv
+      }.Execute(h2o);
+
+      Assert.That(tempK[reg], Is.EqualTo(startT).Within(1e-5f),
+          "Saturated room must not receive light-transpiration heat credit (prevents runaway heating).");
+      Assert.That(liqUMoles[h2o * stride + reg], Is.EqualTo(50_000L),
+          "Transpired water still lands in liquid when saturated.");
+      }
+      finally
+      {
+        plantFlux.Dispose(); gasUMoles.Dispose(); liqUMoles.Dispose(); totalUMoles.Dispose();
+        pressureKpa.Dispose(); tempK.Dispose(); volumes.Dispose(); mixCp.Dispose();
+        condCap.Dispose(); mask.Dispose(); antA.Dispose(); antB.Dispose(); antC.Dispose();
+        cv.Dispose(); condCv.Dispose();
+      }
+    }
+
     // ------------------------------------------------------------------------------------
 
     private sealed class Fixture : IDisposable
