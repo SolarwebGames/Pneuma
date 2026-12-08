@@ -335,6 +335,8 @@ namespace SolarWeb.Pneuma.Simulation
         AdvectiveEnthalpyJoules = State.RegionPhysicsBuffer.AdvectiveEnthalpyJoules,
         FlowWorkJoules = State.RegionPhysicsBuffer.FlowWorkJoules,
         PumpWorkJoules = State.RegionPhysicsBuffer.PumpWorkJoules,
+        EnclosingTemperatureK = State.RegionPhysicsBuffer.EnclosingTemperatureK,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
 
         FaceActivePumpRate = State.RegionFaceBuffer.FaceActivePumpRate,
         FaceFlowDirection = State.RegionFaceBuffer.FaceFlowDirection,

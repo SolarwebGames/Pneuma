@@ -396,6 +396,19 @@ namespace SolarWeb.Pneuma.Tests
       }
     }
 
+    [Test]
+    public void BuoyantConvection_DominatesStillAirFloor_OnLargeIntraRoomGradient()
+    {
+      // Regression: with ConvectiveMixingEfficiency = 0.02, even a 20 K gradient inside one open
+      // room produced a buoyant velocity below the still-air eddy floor, allowing severe cold
+      // pockets to persist next to warm air.
+      float isothermal = Exchange(dT: 0f);
+      float strongGradient = Exchange(dT: 20f);
+
+      Assert.Greater(strongGradient, isothermal * 2.5f,
+          "A 20 K open-air gradient should drive buoyant mixing well above the still-air floor.");
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private static float Exchange(float dT, float openness = 1f)

@@ -47,6 +47,17 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     public NativeArray<float> TemperatureK;
 
     /// <summary>
+    /// The region's shell (vessel wall, pipe metal, room structure): a pump's compression work goes in
+    /// here rather than into the delivered gas, because a compressor's heat ends up in the machine and
+    /// the vessel it is bolted to, and leaves through their outer surface. Credited to the gas, a tank
+    /// fed ~1 mol/s at 100:1 (~12 kW) had to push all of it through its ~100 W/K interior film and ran
+    /// hundreds of degrees hot; through the shell it meets the outer film directly. Left unbound (or for
+    /// a region with no shell node) the work heats the gas as before.
+    /// </summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> EnclosingTemperatureK;
+    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+
+    /// <summary>
     /// Per-region breakdown of what advection did this tick, for the heat budget. Write-only here and
     /// read by nothing in the simulation — they exist so a capture can say which advective term moved
     /// a room rather than reporting one opaque residual.
@@ -136,7 +147,16 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       float flowWorkJoules = ThermalMath.CalculateFlowWorkJoules(
           netInflow, (float)TotalUMoles[simIdx], tSelf, MixtureMolarCp[simIdx]);
 
-      advJoules += pumpJoules + enthalpyJoules + flowWorkJoules;
+      if (pumpJoules != 0f && EnclosingTemperatureK.IsCreated && EnclosingThermalCapacity.IsCreated
+          && ThermalMath.UsesShellNode(EnclosingThermalCapacity[simIdx], false))
+      {
+        EnclosingTemperatureK[simIdx] = math.max(1f, EnclosingTemperatureK[simIdx] + pumpJoules / EnclosingThermalCapacity[simIdx]);
+      }
+      else
+      {
+        advJoules += pumpJoules;
+      }
+      advJoules += enthalpyJoules + flowWorkJoules;
 
       if (AdvectiveEnthalpyJoules.IsCreated) AdvectiveEnthalpyJoules[simIdx] = enthalpyJoules;
       if (FlowWorkJoules.IsCreated) FlowWorkJoules[simIdx] = flowWorkJoules;

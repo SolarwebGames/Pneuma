@@ -330,7 +330,7 @@ namespace SolarWeb.Pneuma.MathA
     /// efficiency is the knob that sets how fast heat spreads through a room.
     /// </summary>
     public const float ConvectionLengthScaleM = 1f;
-    public const float ConvectiveMixingEfficiency = 0.02f;
+    public const float ConvectiveMixingEfficiency = 0.06f;
     public const float GravityMS2 = 9.81f;
 
     /// <summary>
