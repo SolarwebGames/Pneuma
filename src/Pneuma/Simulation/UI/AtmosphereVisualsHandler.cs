@@ -500,13 +500,16 @@ namespace SolarWeb.Pneuma.Simulation.UI
 				var thermalJob = new PrepareThermalVFXJob
 				{
 					TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+					TotalUMoles = State.RegionGasComposition.TotalUMoles,
+					RegionToRoomID = State.RegionStates.RegionToRoomID,
 					ActiveRegionIndices = State.RegionStates.ActiveIndices.AsArray(),
 					RegionMinX = State.RegionStates.MinX,
 					RegionMaxX = State.RegionStates.MaxX,
 					RegionMinZ = State.RegionStates.MinZ,
 					RegionMaxZ = State.RegionStates.MaxZ,
 					OutThermalPoints = ThermalPoints,
-					ActiveRegionCount = State.RegionStates.ActiveIndices.Length
+					ActiveRegionCount = State.RegionStates.ActiveIndices.Length,
+					MinGasUMoles = 1_000_000L
 				};
 
 				var ambientJob = new PrepareAmbientGasVFXJob

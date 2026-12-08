@@ -85,6 +85,8 @@ namespace SolarWeb.Pneuma.Jobs.UI
   public struct PrepareThermalVFXJob : IJob
   {
     [ReadOnly] public NativeArray<float> TemperatureK;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<int> RegionToRoomID;
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
     [ReadOnly] public NativeArray<int> RegionMinX;
     [ReadOnly] public NativeArray<int> RegionMaxX;
@@ -94,12 +96,16 @@ namespace SolarWeb.Pneuma.Jobs.UI
     public NativeList<ThermalPointData> OutThermalPoints;
 
     public int ActiveRegionCount;
+    public long MinGasUMoles;
 
     public void Execute()
     {
       for (int i = 0; i < ActiveRegionCount; i++)
       {
         int rIdx = ActiveRegionIndices[i];
+        if (RegionToRoomID[rIdx] < 0) continue;
+        if (TotalUMoles[rIdx] < MinGasUMoles) continue;
+
         float temp = TemperatureK[rIdx];
 
         // Only emit for extreme temperatures
