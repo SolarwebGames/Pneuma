@@ -21,6 +21,9 @@ namespace SolarWeb.Pneuma.Simulation.Environment
 
     private readonly AtmosphereManager manager;
     private bool fullRefresh = true;
+    private bool facesRefresh = false;
+
+    public bool IsInitialized => CellWindExposure.IsCreated && BlocksWind.IsCreated && IsRoofed.IsCreated;
 
     public WindMapManager(AtmosphereManager manager)
     {
@@ -48,6 +51,31 @@ namespace SolarWeb.Pneuma.Simulation.Environment
       DirtyFaces = new NativeList<int>(faceCount, Allocator.Persistent);
       isFaceDirty = new NativeArray<byte>(faceCount, Allocator.Persistent);
       fullRefresh = true;
+      facesRefresh = false;
+    }
+
+    /// <summary>
+    /// Resizes only the face-tracking buffers after a topology rebuild, preserving the per-cell
+    /// wind exposure map (which is already kept up to date incrementally via MarkDirty(worldIdx)).
+    /// Falls back to full <see cref="Initialize"/> if the cell buffers are not yet created or the
+    /// world size changed.
+    /// </summary>
+    public bool OnGridRebuilt(int faceCount)
+    {
+      int cellCount = manager.State.WorldCellCount;
+      if (!IsInitialized || CellWindExposure.Length != cellCount)
+      {
+        Initialize();
+        return false;
+      }
+
+      if (isFaceDirty.IsCreated) isFaceDirty.Dispose();
+      if (DirtyFaces.IsCreated) DirtyFaces.Dispose();
+
+      DirtyFaces = new NativeList<int>(faceCount, Allocator.Persistent);
+      isFaceDirty = new NativeArray<byte>(faceCount, Allocator.Persistent);
+      facesRefresh = true;
+      return true;
     }
 
     public void MarkDirty() => fullRefresh = true;
@@ -87,6 +115,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
       if (fullRefresh)
       {
         fullRefresh = false;
+        facesRefresh = false;
         DirtyCells.Clear();
         DirtyFaces.Clear();
         for (int i = 0; i < isCellDirty.Length; i++) isCellDirty[i] = 0;
@@ -101,6 +130,50 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           MapHeight = state.MapHeight
         };
         handle = fullCellsJob.ScheduleOrRun(state.WorldCellCount, 64, dependency);
+
+        var fullFacesJob = new UpdateFaceWindExposure
+        {
+          FaceRegionA = state.RegionFaceBuffer.FaceRegionA,
+          FaceRegionB = state.RegionFaceBuffer.FaceRegionB,
+          RegionFaceToCellOffsets = state.RegionFaceBuffer.RegionFaceToCellOffsets,
+          RegionFaceToCellCounts = state.RegionFaceBuffer.RegionFaceToCellCounts,
+          RegionFaceToCellSimA = state.RegionFaceBuffer.RegionFaceToCellSimA,
+          RegionFaceToCellSimB = state.RegionFaceBuffer.RegionFaceToCellSimB,
+          SimToWorldIndex = state.GridLookups.SimToWorldIndex,
+          CellWindExposure = CellWindExposure,
+          FaceDirection = state.RegionFaceBuffer.FaceDirection,
+          FaceSurfaceArea = state.RegionFaceBuffer.FaceSurfaceArea,
+          FaceWindExposureX = state.RegionFaceBuffer.FaceWindExposureX,
+          FaceWindExposureZ = state.RegionFaceBuffer.FaceWindExposureZ,
+          SentinelRegionIndex = state.SentinelRegionIndex
+        };
+        handle = fullFacesJob.ScheduleOrRun(state.RegionFaceBuffer.TotalFaceCount, 64, handle);
+        return handle;
+      }
+
+      if (facesRefresh)
+      {
+        facesRefresh = false;
+        DirtyFaces.Clear();
+        for (int i = 0; i < isFaceDirty.Length; i++) isFaceDirty[i] = 0;
+
+        if (DirtyCells.Length > 0)
+        {
+          var localCellsJob = new UpdateDirtyCells
+          {
+            DirtyIndices = DirtyCells.AsArray(),
+            BlocksWind = BlocksWind,
+            IsRoofed = IsRoofed,
+            CellWindExposure = CellWindExposure,
+            IsCellDirty = isCellDirty,
+            MapWidth = state.MapWidth,
+            MapHeight = state.MapHeight
+          };
+          handle = localCellsJob.ScheduleOrRun(DirtyCells.Length, 32, handle);
+
+          var clearCellsJob = new ClearList { List = DirtyCells };
+          handle = clearCellsJob.ScheduleOrRun(handle);
+        }
 
         var fullFacesJob = new UpdateFaceWindExposure
         {

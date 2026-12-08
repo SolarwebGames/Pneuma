@@ -94,41 +94,46 @@ namespace SolarWeb.Pneuma.Simulation
 
       if (config.CellThermalConductivity != null)
       {
-        for (int i = 0; i < newGrid.WorldCellCount; i++)
-        {
-          newGrid.TopologyBuffer.CellThermalConductivity[i] = config.CellThermalConductivity[i];
-          newGrid.TopologyBuffer.CellThermalCapacity[i] = config.CellThermalCapacity[i];
-          newGrid.TopologyBuffer.CellStructuralConductance[i] = config.CellStructuralConductance[i];
-          newGrid.TopologyBuffer.CellGasPermeability[i] = config.CellGasPermeability[i];
-          newGrid.TopologyBuffer.CellFlowArea[i] = config.CellFlowArea[i];
-          newGrid.TopologyBuffer.CellMaxPressureDeltaKpa[i] = config.CellMaxPressureDeltaKpa[i];
-          newGrid.TopologyBuffer.CellMinColDia[i] = config.CellMinColDia[i];
-          newGrid.TopologyBuffer.CellMaxColDia[i] = config.CellMaxColDia[i];
-          newGrid.TopologyBuffer.CellPumpRate[i] = config.CellPumpRate[i];
-          newGrid.TopologyBuffer.CellFlowDirX[i] = config.CellFlowDirX[i];
-          newGrid.TopologyBuffer.CellFlowDirZ[i] = config.CellFlowDirZ[i];
-          newGrid.TopologyBuffer.CellFlags[i] = config.CellFlags[i];
-          newGrid.TopologyBuffer.CellTopPermeability[i] = config.CellTopPermeability[i];
-          newGrid.TopologyBuffer.CellTopConductivity[i] = config.CellTopConductivity[i];
-          newGrid.TopologyBuffer.CellBottomPermeability[i] = config.CellBottomPermeability[i];
-          newGrid.TopologyBuffer.CellBottomConductivity[i] = config.CellBottomConductivity[i];
-          if (config.CellTopRadiativeConductivity != null)
-            newGrid.TopologyBuffer.CellTopRadiativeConductivity[i] = config.CellTopRadiativeConductivity[i];
-          if (config.CellBottomRadiativeConductivity != null)
-            newGrid.TopologyBuffer.CellBottomRadiativeConductivity[i] = config.CellBottomRadiativeConductivity[i];
-          newGrid.TopologyBuffer.CellTopMaxPressureDeltaKpa[i] = config.CellTopMaxPressureDeltaKpa != null
-            ? config.CellTopMaxPressureDeltaKpa[i]
-            : float.MaxValue;
-          newGrid.TopologyBuffer.CellBottomMaxPressureDeltaKpa[i] = config.CellBottomMaxPressureDeltaKpa != null
-            ? config.CellBottomMaxPressureDeltaKpa[i]
-            : float.MaxValue;
-          if (config.CellTopCapacity != null)
-            newGrid.TopologyBuffer.CellTopCapacity[i] = config.CellTopCapacity[i];
-          if (config.CellBottomCapacity != null)
-            newGrid.TopologyBuffer.CellBottomCapacity[i] = config.CellBottomCapacity[i];
-          if (config.CellRadiativeConductivity != null)
-            newGrid.TopologyBuffer.CellRadiativeConductivity[i] = config.CellRadiativeConductivity[i];
-        }
+        int n = newGrid.WorldCellCount;
+        var topo = newGrid.TopologyBuffer;
+        NativeArray<float>.Copy(config.CellThermalConductivity, topo.CellThermalConductivity, n);
+        NativeArray<float>.Copy(config.CellThermalCapacity, topo.CellThermalCapacity, n);
+        NativeArray<float>.Copy(config.CellStructuralConductance, topo.CellStructuralConductance, n);
+        NativeArray<float>.Copy(config.CellGasPermeability, topo.CellGasPermeability, n);
+        NativeArray<float>.Copy(config.CellFlowArea, topo.CellFlowArea, n);
+        NativeArray<float>.Copy(config.CellMaxPressureDeltaKpa, topo.CellMaxPressureDeltaKpa, n);
+        NativeArray<float>.Copy(config.CellMinColDia, topo.CellMinColDia, n);
+        NativeArray<float>.Copy(config.CellMaxColDia, topo.CellMaxColDia, n);
+        NativeArray<float>.Copy(config.CellPumpRate, topo.CellPumpRate, n);
+        NativeArray<sbyte>.Copy(config.CellFlowDirX, topo.CellFlowDirX, n);
+        NativeArray<sbyte>.Copy(config.CellFlowDirZ, topo.CellFlowDirZ, n);
+        NativeArray<byte>.Copy(config.CellFlags, topo.CellFlags, n);
+        NativeArray<float>.Copy(config.CellTopPermeability, topo.CellTopPermeability, n);
+        NativeArray<float>.Copy(config.CellTopConductivity, topo.CellTopConductivity, n);
+        NativeArray<float>.Copy(config.CellBottomPermeability, topo.CellBottomPermeability, n);
+        NativeArray<float>.Copy(config.CellBottomConductivity, topo.CellBottomConductivity, n);
+
+        if (config.CellTopRadiativeConductivity != null)
+          NativeArray<float>.Copy(config.CellTopRadiativeConductivity, topo.CellTopRadiativeConductivity, n);
+        if (config.CellBottomRadiativeConductivity != null)
+          NativeArray<float>.Copy(config.CellBottomRadiativeConductivity, topo.CellBottomRadiativeConductivity, n);
+
+        if (config.CellTopMaxPressureDeltaKpa != null)
+          NativeArray<float>.Copy(config.CellTopMaxPressureDeltaKpa, topo.CellTopMaxPressureDeltaKpa, n);
+        else
+          for (int i = 0; i < n; i++) topo.CellTopMaxPressureDeltaKpa[i] = float.MaxValue;
+
+        if (config.CellBottomMaxPressureDeltaKpa != null)
+          NativeArray<float>.Copy(config.CellBottomMaxPressureDeltaKpa, topo.CellBottomMaxPressureDeltaKpa, n);
+        else
+          for (int i = 0; i < n; i++) topo.CellBottomMaxPressureDeltaKpa[i] = float.MaxValue;
+
+        if (config.CellTopCapacity != null)
+          NativeArray<float>.Copy(config.CellTopCapacity, topo.CellTopCapacity, n);
+        if (config.CellBottomCapacity != null)
+          NativeArray<float>.Copy(config.CellBottomCapacity, topo.CellBottomCapacity, n);
+        if (config.CellRadiativeConductivity != null)
+          NativeArray<float>.Copy(config.CellRadiativeConductivity, topo.CellRadiativeConductivity, n);
       }
 
       if (config.LinkOffsets != null)
@@ -327,24 +332,8 @@ namespace SolarWeb.Pneuma.Simulation
         allFaces.Dispose();
       }
 
-      // Clear all starting gas before applying saved/existing state.
-      for (int i = 0; i < newGrid.SimRegionCount; i++)
-      {
-        newGrid.RegionGasComposition.TotalUMoles[i] = 0;
-        for (int g = 0; g < newGrid.GasCount; g++)
-        {
-          int regIdx = newGrid.GetRegionUMoleIndex(g, i);
-          newGrid.RegionGasComposition.uMoles[regIdx] = 0;
-          newGrid.RegionGasComposition.PendinguMolesDelta[regIdx] = 0;
-          newGrid.SolidComposition.uMoles[regIdx] = 0;
-          newGrid.SolidComposition.PendinguMolesDelta[regIdx] = 0;
-          newGrid.SolidComposition.PreviousuMoles[regIdx] = 0;
-          newGrid.LiquidComposition.uMoles[regIdx] = 0;
-          newGrid.LiquidComposition.PendinguMolesDelta[regIdx] = 0;
-          newGrid.LiquidComposition.PreviousuMoles[regIdx] = 0;
-        }
-      }
-
+      // RegionGasComposition, SolidComposition, and LiquidComposition are freshly allocated with
+      // Allocator.Persistent (NativeArrayOptions.ClearMemory), so all static region moles start at 0.
       ApplySavedState(newGrid, config, savedStates, snapshot);
 
       // Populate static cell-face topology cache in GridLookups.
