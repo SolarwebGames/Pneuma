@@ -125,6 +125,36 @@ namespace SolarWeb.Pneuma.Tests
     }
 
     [Test]
+    public void OutdoorEmission_IsPositiveWhenGasLeaves_AndDrainsOnce()
+    {
+      // The planetary atmosphere model reads this ledger: a room venting to the outdoors must
+      // register as a positive emission equal to the mass it lost, and draining must reset it.
+      AtmosphereGrid grid;
+      using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, StartTempK, AmbientKpa))
+      {
+        OpenRegionToOutdoors(grid, RegionA);
+        PressurizeRegion(grid, RegionA, totalUMoles: 4_000_000_000L);
+        long before = SumRegionMoles(grid, RegionA);
+
+        for (int i = 0; i < 200; i++) manager.Tick(GameTickSeconds);
+
+        long lost = before - SumRegionMoles(grid, RegionA);
+        var drained = new long[grid.GasCount];
+        manager.DrainOutdoorFlux(drained);
+        long emitted = 0;
+        foreach (long v in drained) emitted += v;
+
+        Assert.That(lost, Is.GreaterThan(0), "The over-pressured room must vent.");
+        Assert.That(emitted, Is.EqualTo(lost), "Outdoor emission must equal the mass the room lost.");
+
+        manager.DrainOutdoorFlux(drained);
+        long again = 0;
+        foreach (long v in drained) again += v;
+        Assert.That(again, Is.EqualTo(0), "Draining must reset the accumulator.");
+      }
+    }
+
+    [Test]
     public void Boundary_AtEquilibrium_DoesNotDrain()
     {
       // A room already matching the outdoors in composition, temperature and pressure must be

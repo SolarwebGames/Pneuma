@@ -183,6 +183,65 @@ namespace SolarWeb.Pneuma.Simulation
 			return total;
 		}
 
+		private long[] cumulativeOutdoorEmissionUMol = Array.Empty<long>();
+
+		/// <summary>
+		/// Net gas this map has released to the outdoors since the last <see cref="DrainOutdoorFlux"/>,
+		/// per gas id (µmol; positive = gas left the map, negative = gas drawn in). Sums diffusion across
+		/// the sentinel boundary and exchanger traffic (vents, intakes, generators) on outdoor cells.
+		/// The sentinel itself is an unbounded reservoir, so this is the only record of that traffic.
+		/// </summary>
+		public IReadOnlyList<long> CumulativeOutdoorEmissionUMol => cumulativeOutdoorEmissionUMol;
+
+		/// <summary>Copies the cumulative outdoor emission into <paramref name="dest"/> and zeroes it.</summary>
+		public void DrainOutdoorFlux(long[] dest)
+		{
+			int n = Math.Min(dest.Length, cumulativeOutdoorEmissionUMol.Length);
+			for (int g = 0; g < n; g++)
+			{
+				dest[g] = cumulativeOutdoorEmissionUMol[g];
+				cumulativeOutdoorEmissionUMol[g] = 0;
+			}
+			for (int g = n; g < dest.Length; g++) dest[g] = 0;
+		}
+
+		/// <summary>
+		/// Main-thread fold of this tick's outdoor traffic into <see cref="CumulativeOutdoorEmissionUMol"/>.
+		/// Runs after the final job combine, so the boundary flux (reset at the start of the next tick)
+		/// and exchanger results (cleared at the start of the next exchange pass) are complete and each
+		/// is counted exactly once.
+		/// </summary>
+		private void AccumulateOutdoorFlux()
+		{
+			if (State == null) return;
+			int gasCount = State.GasCount;
+			if (cumulativeOutdoorEmissionUMol.Length != gasCount)
+				Array.Resize(ref cumulativeOutdoorEmissionUMol, gasCount);
+
+			// Diffusion: BoundaryFluxUMoles is positive when gas enters the map from outdoors.
+			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
+			if (boundary.IsCreated)
+				for (int g = 0; g < gasCount && g < boundary.Length; g++)
+					cumulativeOutdoorEmissionUMol[g] -= boundary[g];
+
+			// Exchangers on outdoor cells: ActualFluxResultsUMol is positive when the exchanger exhales.
+			var buf = ExchangerBuffer;
+			if (buf == null || buf.Count == 0 || !buf.BatchRegionIndices.IsCreated) return;
+			int sentinel = State.SentinelRegionIndex;
+			for (int b = 0; b < buf.BatchRegionIndices.Length; b++)
+			{
+				if (buf.BatchRegionIndices[b] != sentinel) continue;
+				int start = buf.BatchStartIndices[b];
+				int end = start + buf.BatchCounts[b];
+				for (int ex = start; ex < end; ex++)
+				{
+					int gas = buf.GasIds[ex];
+					if (gas >= 0 && gas < gasCount)
+						cumulativeOutdoorEmissionUMol[gas] += buf.ActualFluxResultsUMol[ex];
+				}
+			}
+		}
+
 		/// <summary>
 		/// Zeroes the per-tick boundary flux accumulator. Always runs: the gas readout and tests read
 		/// <c>BoundaryFluxUMoles</c> as this tick's value whether or not the ledger is enabled.
@@ -721,6 +780,8 @@ namespace SolarWeb.Pneuma.Simulation
 			var combinedFinalHandle = JobHandles.Combine(metabolismHandle, roomAggregateHandle, allSimHandles);
 			combinedFinalHandle.Complete();
 			Logging.TickProfiler.End(Logging.TickStage.FinalCombine, stageStart);
+
+			AccumulateOutdoorFlux();
 
 			stageStart = Logging.TickProfiler.Begin();
 			Visuals.FinalizeVisuals();
