@@ -75,6 +75,8 @@ namespace SolarWeb.Pneuma.Metabolism
       this.MinPressureFullDangerKpa = template.MinPressureFullDangerKpa;
       this.RadiationSensitivity = template.RadiationSensitivity;
       this.CausticSensitivity = template.CausticSensitivity;
+      this.LethalThreshold = template.SimplifiedLethalThreshold;
+      this.SuffocationPenalty = template.SimplifiedSuffocationPenalty;
 
       AnalyzeChemistry(template, gasRegistry, atomicRegistry);
       InitializeArrays();

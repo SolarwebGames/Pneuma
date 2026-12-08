@@ -339,6 +339,62 @@ public sealed class MetabolismDangerAndProviderTests
         }
     }
 
+    [Test]
+    public void StageRows_SurviveReRegistrationAndFollowSwapRemove()
+    {
+        var (manager, grid, humanDef) = CreateKethaSim();
+        try
+        {
+            int[] ids = { GasH3N, GasH2S };
+            float[] th = { 0.005f, 0.0005f };
+            float[] hy = { 0.002f, 0.0002f };
+            bool[] ex = { true, true };
+            bool[] pl = { false, true };
+
+            var a = new StubMetabolizer(position: 0, region: 0);
+            var b = new StubMetabolizer(position: 0, region: 0);
+            var c = new StubMetabolizer(position: 0, region: 0);
+            manager.Metabolism.AddMetabolizer(a, humanDef);
+            var batch = (MetabolismBatch)a.BatchReference!;
+            batch.SetSubscriptions(ids, th, hy, ex, pl);
+            manager.Metabolism.AddMetabolizer(b, humanDef);
+            batch.SetSubscriptions(ids, th, hy, ex, pl);
+            manager.Metabolism.AddMetabolizer(c, humanDef);
+            batch.SetSubscriptions(ids, th, hy, ex, pl);
+
+            // B and C have an active stage on subscription 1 (H2S).
+            batch.StageActive[b.BatchIndex * 2 + 1] = true;
+            batch.StageActive[c.BatchIndex * 2 + 1] = true;
+
+            // Another registration re-sends identical subscriptions: existing rows must survive.
+            var d = new StubMetabolizer(position: 0, region: 0);
+            manager.Metabolism.AddMetabolizer(d, humanDef);
+            batch.SetSubscriptions(ids, th, hy, ex, pl);
+            Assert.That(batch.StageActive[b.BatchIndex * 2 + 1], Is.True, "Re-registration must not clear B's active stage.");
+            Assert.That(batch.StageActive[d.BatchIndex * 2 + 1], Is.False, "Newly added entity starts with no active stage.");
+
+            // Removing A swaps the last entity (D) into slot 0; then remove D so C moves.
+            manager.Metabolism.RemoveMetabolizer(a, humanDef);
+            manager.Metabolism.RemoveMetabolizer(d, humanDef);
+            Assert.Multiple(() =>
+            {
+                Assert.That(batch.StageActive[b.BatchIndex * 2 + 1], Is.True, "B's stage row must follow B.");
+                Assert.That(batch.StageActive[c.BatchIndex * 2 + 1], Is.True, "C's stage row must follow C after swap-remove.");
+                Assert.That(batch.Count, Is.EqualTo(2));
+            });
+            for (int i = batch.Count * 2; i < batch.Capacity * 2; i++)
+                Assert.That(batch.StageActive[i], Is.False, $"Vacated stage slot {i} must be cleared.");
+        }
+        finally
+        {
+            grid.AmbientEnvironment.Dispose();
+            grid.Dispose();
+            manager.ExchangerBuffer.Dispose();
+            manager.Metabolism.Dispose();
+            manager.Dispose();
+        }
+    }
+
     private sealed class StubMetabolizer : IMetabolizer
     {
         public int Position { get; }

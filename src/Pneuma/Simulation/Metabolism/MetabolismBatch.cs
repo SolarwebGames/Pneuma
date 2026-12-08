@@ -288,6 +288,27 @@ namespace SolarWeb.Pneuma.Metabolism
         }
         for (int b = 0; b < GlobinCount; b++)
           GlobinLevels[GetGlobinIndex(entityIdx, b)] = GlobinLevels[GetGlobinIndex(lastIdx, b)];
+        if (SubscriptionCount > 0 && StageActive.IsCreated)
+        {
+          int dst = entityIdx * SubscriptionCount;
+          int src = lastIdx * SubscriptionCount;
+          for (int s = 0; s < SubscriptionCount; s++)
+          {
+            StageActive[dst + s] = StageActive[src + s];
+            StageJustTriggered[dst + s] = StageJustTriggered[src + s];
+            StageJustReset[dst + s] = StageJustReset[src + s];
+          }
+        }
+      }
+      if (SubscriptionCount > 0 && StageActive.IsCreated)
+      {
+        int last = lastIdx * SubscriptionCount;
+        for (int s = 0; s < SubscriptionCount; s++)
+        {
+          StageActive[last + s] = false;
+          StageJustTriggered[last + s] = false;
+          StageJustReset[last + s] = false;
+        }
       }
       ExternalGasSource[lastIdx] = null;
       Metabolizers[lastIdx] = null;
@@ -316,20 +337,43 @@ namespace SolarWeb.Pneuma.Metabolism
 
     public void UpdateResistances(int entityIdx, float toxic, float corrosive, float radiation, float pressure, float vacuum) { }
 
+    /// <summary>
+    /// Installs the threshold subscriptions for this batch. Every entity registration calls this
+    /// (batches are per-template, so the content is normally identical); identical content is a
+    /// no-op so other entities' active-stage state survives. When the subscription count is
+    /// unchanged, existing per-entity stage rows are preserved.
+    /// </summary>
     public void SetSubscriptions(int[] gasIds, float[] thresholds, float[] hystereses, bool[] isExcess, bool[] isPlasma)
     {
+      if (SubscriptionsMatch(gasIds, thresholds, hystereses, isExcess, isPlasma)) return;
+
+      bool keepRows = StageActive.IsCreated && SubscriptionCount == gasIds.Length;
       SubGasIds.SafeDispose(); SubThresholds.SafeDispose(); SubHysteresis.SafeDispose(); SubIsExcess.SafeDispose(); SubIsPlasma.SafeDispose();
-      StageActive.SafeDispose(); StageJustTriggered.SafeDispose(); StageJustReset.SafeDispose();
       SubscriptionCount = gasIds.Length;
       SubGasIds = new NativeArray<int>(gasIds, Allocator.Persistent);
       SubThresholds = new NativeArray<float>(thresholds, Allocator.Persistent);
       SubHysteresis = new NativeArray<float>(hystereses, Allocator.Persistent);
       SubIsExcess = new NativeArray<bool>(isExcess, Allocator.Persistent);
       SubIsPlasma = new NativeArray<bool>(isPlasma, Allocator.Persistent);
+      if (keepRows) return;
+
+      StageActive.SafeDispose(); StageJustTriggered.SafeDispose(); StageJustReset.SafeDispose();
       int total = Capacity * SubscriptionCount;
       StageActive = new NativeArray<bool>(total, Allocator.Persistent);
       StageJustTriggered = new NativeArray<bool>(total, Allocator.Persistent);
       StageJustReset = new NativeArray<bool>(total, Allocator.Persistent);
+    }
+
+    private bool SubscriptionsMatch(int[] gasIds, float[] thresholds, float[] hystereses, bool[] isExcess, bool[] isPlasma)
+    {
+      if (!StageActive.IsCreated || !SubGasIds.IsCreated || SubscriptionCount != gasIds.Length) return false;
+      for (int i = 0; i < gasIds.Length; i++)
+      {
+        if (SubGasIds[i] != gasIds[i] || SubThresholds[i] != thresholds[i] || SubHysteresis[i] != hystereses[i]
+            || SubIsExcess[i] != isExcess[i] || SubIsPlasma[i] != isPlasma[i])
+          return false;
+      }
+      return true;
     }
 
     private void Grow()

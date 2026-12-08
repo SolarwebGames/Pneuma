@@ -15,6 +15,11 @@ namespace SolarWeb.Pneuma.Metabolism
 
     public bool IsSimplified = false;
 
+    /// <summary>Simplified metabolism only: vital-gas fraction below which suffocation stress applies.</summary>
+    public float SimplifiedLethalThreshold = 0.10f;
+    /// <summary>Simplified metabolism only: integrity stress per second added while below the lethal threshold.</summary>
+    public float SimplifiedSuffocationPenalty = 0.05f;
+
     // XML-loadable generalized danger criteria
     public float MinTemperature = 273.15f;
     public float MaxTemperature = 323.15f;
