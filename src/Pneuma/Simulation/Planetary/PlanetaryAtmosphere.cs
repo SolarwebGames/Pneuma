@@ -120,6 +120,7 @@ namespace SolarWeb.Pneuma.Planetary
     public const string LedgerSinks = "Sinks";
     public const string LedgerFire = "Fire";
     public const string LedgerOxidation = "Oxidation";
+    public const string LedgerWeather = "Weather";
 
     public static readonly Dictionary<string, PlanetaryGasHazard> DefaultHazards = new()
     {
@@ -457,18 +458,22 @@ namespace SolarWeb.Pneuma.Planetary
       if (product != null) ApplyDelta(product, removed, LedgerSinks);
     }
 
-    /// <summary>Burns up to <paramref name="molFuel"/> of a fuel, limited by available O2.</summary>
-    private void Burn(string fuel, double molFuel, string ledger)
+    /// <summary>Burns up to <paramref name="molFuel"/> of a fuel, limited by available O2. Returns extent burned.</summary>
+    public double ApplyCombustion(string fuel, double molFuel, string ledger = LedgerWeather)
     {
-      if (molFuel <= 0 || !Combustion.TryGetValue(fuel, out var st)) return;
+      if (molFuel <= 0 || !Combustion.TryGetValue(fuel, out var st)) return 0;
       double o2 = MolesOf("O2");
       double limit = Math.Min(MolesOf(fuel), st.O2PerMolFuel > 0 ? o2 / st.O2PerMolFuel : double.MaxValue);
       double extent = Math.Min(molFuel, limit);
-      if (extent <= 0) return;
+      if (extent <= 0) return 0;
       ApplyDelta(fuel, -extent, ledger);
       ApplyDelta("O2", -extent * st.O2PerMolFuel, ledger);
       foreach (var (product, coeff) in st.Products) ApplyDelta(product, extent * coeff, ledger);
+      return extent;
     }
+
+    /// <summary>Burns up to <paramref name="molFuel"/> of a fuel, limited by available O2.</summary>
+    private void Burn(string fuel, double molFuel, string ledger) => ApplyCombustion(fuel, molFuel, ledger);
 
     // ── Map expression ──────────────────────────────────────────────────────────
 
@@ -568,9 +573,15 @@ namespace SolarWeb.Pneuma.Planetary
       return hasOxidizingAtom;
     }
 
+    /// <summary>
+    /// Hermite ramp from 0 at <paramref name="edge0"/> to 1 at <paramref name="edge1"/>. Edges may be
+    /// descending (edge0 &gt; edge1) for a ramp that falls as <paramref name="x"/> rises.
+    /// </summary>
     public static float SmoothStep(float edge0, float edge1, float x)
     {
-      float t = Clamp01((x - edge0) / Math.Max(1e-9f, edge1 - edge0));
+      float span = edge1 - edge0;
+      if (MathF.Abs(span) < 1e-9f) span = 1e-9f;
+      float t = Clamp01((x - edge0) / span);
       return t * t * (3f - 2f * t);
     }
 
