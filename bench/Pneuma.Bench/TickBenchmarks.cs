@@ -12,6 +12,18 @@ namespace SolarWeb.Pneuma.Bench
 
     private static bool jitWarm;
 
+    private static readonly bool ColdCache = Environment.GetEnvironmentVariable("PNEUMA_BENCH_COLD") == "1";
+    private static byte[]? evictBuffer;
+
+    /// <summary>Streams through 64 MB so the sim's working set is evicted from L1-L3 and the TLB.</summary>
+    private static void EvictCaches()
+    {
+      evictBuffer ??= new byte[64 << 20];
+      long sum = 0;
+      for (int i = 0; i < evictBuffer.Length; i += 64) { evictBuffer[i]++; sum += evictBuffer[i]; }
+      if (sum == 42) Console.Write("");
+    }
+
     /// <summary>
     /// Brings the tick's methods to tier-1 JIT code before anything is timed, on a throwaway
     /// manager so the measured scenario's own state is untouched.
@@ -80,10 +92,16 @@ namespace SolarWeb.Pneuma.Bench
 
         TickProfiler.Reset();
         TickProfiler.Enabled = true;
-        for (int i = 0; i < measure; i++) manager.Tick(GameTickSeconds);
+        for (int i = 0; i < measure; i++)
+        {
+          // PNEUMA_BENCH_COLD=1 evicts the caches between steps, as the three game ticks between
+          // sim steps do in RimWorld; the in-game stage costs match this, not the hot loop.
+          if (ColdCache) { TickProfiler.Enabled = false; EvictCaches(); TickProfiler.Enabled = true; }
+          manager.Tick(GameTickSeconds);
+        }
 
         var stages = TickProfiler.GetReport(out var total);
-        Console.WriteLine($"=== Per-Stage Tick Breakdown (SequentialMode=true, {measure} ticks) ===");
+        Console.WriteLine($"=== Per-Stage Tick Breakdown (SequentialMode=true, {measure} ticks{(ColdCache ? ", cold cache" : "")}) ===");
         Console.WriteLine($"Scenario: {label}");
         Console.WriteLine($"Total Tick: mean={total.MeanUs / 1000.0:F3} ms  min={total.MinUs / 1000.0:F3} ms  max={total.MaxUs / 1000.0:F3} ms");
         Console.WriteLine($"{"Stage",-28} {"Mean(us)",10} {"Min(us)",10} {"Max(us)",10} {"%Tick",8}");

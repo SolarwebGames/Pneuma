@@ -25,7 +25,9 @@ namespace SolarWeb.Pneuma.Simulation.Data
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-      IncludeFields = true
+      IncludeFields = true,
+      // Gas definitions use +/-Infinity for "no limit" properties.
+      NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
     };
 
     public static void Export(AtmosphereManager manager, string filePath)
@@ -175,6 +177,37 @@ namespace SolarWeb.Pneuma.Simulation.Data
       return manager;
     }
 
+    /// <summary>
+    /// Every native buffer field of the grid as raw bytes with its element type, in snapshot order.
+    /// Used by PneumaBench --replay-diff to compare two replayed states array by array.
+    /// </summary>
+    public static List<(string Name, Type ElementType, byte[] Bytes)> EnumerateFieldBytes(AtmosphereGrid grid)
+    {
+      var result = new List<(string Name, Type ElementType, byte[] Bytes)>();
+      foreach (var (bufName, buf) in GetBuffers(grid))
+      {
+        foreach (var f in buf.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+          if (!f.FieldType.IsGenericType) continue;
+          var def = f.FieldType.GetGenericTypeDefinition();
+          if (def != typeof(NativeArray<>) && def != typeof(NativeList<>)) continue;
+          var val = f.GetValue(buf)!;
+          var elemType = f.FieldType.GetGenericArguments()[0];
+          bool isCreated = (bool)f.FieldType.GetProperty("IsCreated")!.GetValue(val)!;
+          int len = isCreated ? (int)f.FieldType.GetProperty("Length")!.GetValue(val)! : 0;
+          int bytes = len * GetElementSize(elemType);
+          var copy = new byte[bytes];
+          if (bytes > 0)
+          {
+            void* ptr = def == typeof(NativeArray<>) ? GetArrayPtr(f.FieldType, val) : GetListPtr(f.FieldType, val);
+            new ReadOnlySpan<byte>(ptr, bytes).CopyTo(copy);
+          }
+          result.Add((bufName + "." + f.Name, elemType, copy));
+        }
+      }
+      return result;
+    }
+
     private static (string Name, object Buffer)[] GetBuffers(AtmosphereGrid grid) => new (string, object)[]
     {
       (nameof(grid.GridLookups), grid.GridLookups),
@@ -255,9 +288,16 @@ namespace SolarWeb.Pneuma.Simulation.Data
         {
           if (len > 0)
           {
-            int curLen = (int)f.FieldType.GetProperty(nameof(NativeArray<int>.Length))!.GetValue(val)!;
+            bool created = (bool)f.FieldType.GetProperty(nameof(NativeArray<int>.IsCreated))!.GetValue(val)!;
+            int curLen = created ? (int)f.FieldType.GetProperty(nameof(NativeArray<int>.Length))!.GetValue(val)! : 0;
             if (curLen != len)
-              throw new InvalidDataException($"NativeArray {type.Name}.{name} length mismatch: expected {curLen}, got {len}.");
+            {
+              // Arrays sized outside Initialize (e.g. masks built lazily from registries) are
+              // reallocated to the recorded length rather than rejected.
+              if (created) ((IDisposable)val).Dispose();
+              val = Activator.CreateInstance(f.FieldType, len, Allocator.Persistent, NativeArrayOptions.UninitializedMemory)!;
+              f.SetValue(buffer, val);
+            }
             ReadRaw(r, GetArrayPtr(f.FieldType, val), byteLen);
           }
         }

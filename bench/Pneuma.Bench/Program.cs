@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using SolarWeb.Pneuma.Simd;
@@ -19,8 +20,28 @@ namespace SolarWeb.Pneuma.Bench
     private const int RegionStride = 3216;
     private const int MaxBatch = 128;
 
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
+      // Fidelity replay modes (no timing banner needed).
+      if (args.Length >= 1 && args[0] == "--replay-dump")
+      {
+        if (args.Length < 3) { Console.WriteLine("Usage: PneumaBench --replay-dump <snapshot> <out> [--steps N]"); return 2; }
+        int steps = 600;
+        for (int i = 3; i + 1 < args.Length; i++) if (args[i] == "--steps") steps = int.Parse(args[i + 1]);
+        ReplayFidelity.Dump(args[1], steps, args[2]);
+        return 0;
+      }
+      if (args.Length >= 1 && args[0] == "--weather")
+      {
+        WeatherBench.Run(args.Length >= 2 ? int.Parse(args[1]) : 200);
+        return 0;
+      }
+      if (args.Length >= 1 && args[0] == "--replay-diff")
+      {
+        if (args.Length < 3) { Console.WriteLine("Usage: PneumaBench --replay-diff <a> <b> [--verbose]"); return 2; }
+        return ReplayFidelity.Diff(args[1], args[2], args.Contains("--verbose"));
+      }
+
       Console.WriteLine($"Vector.IsHardwareAccelerated = {Vector.IsHardwareAccelerated}");
       Console.WriteLine($"Vector<long>.Count  = {Vector<long>.Count}");
       Console.WriteLine($"Vector<float>.Count = {Vector<float>.Count}");
@@ -71,8 +92,8 @@ namespace SolarWeb.Pneuma.Bench
                 snapshotPath = args[++i];
               break;
             default:
-              Console.WriteLine($"Unknown option '{args[i]}'. Usage: PneumaBench [--all|--kernels|--tick|--profile|--modes|--scaling] [--preset Small|Medium|Large|StressDyn] [--snapshot <path>]");
-              return;
+              Console.WriteLine($"Unknown option '{args[i]}'. Usage: PneumaBench [--all|--kernels|--tick|--profile|--modes|--scaling] [--preset Small|Medium|Large|StressDyn] [--snapshot <path>] | --replay-dump <snap> <out> [--steps N] | --replay-diff <a> <b> [--verbose]");
+              return 2;
           }
         }
       }
@@ -80,7 +101,7 @@ namespace SolarWeb.Pneuma.Bench
       if (!string.IsNullOrEmpty(snapshotPath))
       {
         TickBenchmarks.RunSnapshot(snapshotPath);
-        return;
+        return 0;
       }
 
       if (runProfile)
@@ -104,6 +125,7 @@ namespace SolarWeb.Pneuma.Bench
           foreach (double quietShare in new[] { 0.0, 0.5, 0.9, 0.99 })
             BenchAccumulateGasFlux(side, quietShare);
       }
+      return 0;
     }
 
     /// <summary>
