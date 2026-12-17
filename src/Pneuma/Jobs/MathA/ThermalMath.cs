@@ -184,6 +184,39 @@ namespace SolarWeb.Pneuma.MathA
       }
     }
 
+    /// <summary>
+    /// Largest temperature equivalent (K) a heat carry may hold. Far above float rounding at room
+    /// temperature (~3e-5 K), far below anything that matters if the region's capacity changes under it.
+    /// </summary>
+    public const float MaxHeatCarryK = 1e-3f;
+
+    /// <summary>
+    /// <see cref="ApplyHeat(ref float, float, float, float, float, float, float)"/>, keeping what
+    /// float rounding drops. A large-capacity region taking a slow trickle (a water tank warmed
+    /// through its shell: ~7 J a tick into ~750 kJ/K is 1e-5 K) gets a step below half a float
+    /// ulp at 293 K, so the temperature never moves and the heat vanishes every tick while the
+    /// other side of the face still loses it. <paramref name="carryJ"/> holds the joules the
+    /// temperature could not represent and adds them to the next apply.
+    /// </summary>
+    public static void ApplyHeat(ref float temperatureK, ref float carryJ, float totalUMoles, float volume, float mixtureMolarCp,
+                                 float joules, float arrivingUMoles = 0f, float condensedCapacity = 0f)
+    {
+      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, condensedCapacity);
+      if (capacity <= 1e-6f)
+      {
+        carryJ = 0f;
+        return;
+      }
+
+      float total = joules + carryJ;
+      float deltaT = math.clamp(total / capacity, -MaxDeltaTPerApply, MaxDeltaTPerApply);
+      float before = temperatureK;
+      temperatureK = math.max(1f, before + deltaT);
+      float droppedK = deltaT - (temperatureK - before);
+      float maxCarry = capacity * MaxHeatCarryK;
+      carryJ = math.clamp(droppedK * capacity, -maxCarry, maxCarry);
+    }
+
     /// <summary>Applies energy flux (Joules) to a structural node of the given raw capacity (J/K).</summary>
     public static void ApplyStructureHeat(ref float temperatureK, float capacity, float joules)
     {
@@ -196,21 +229,91 @@ namespace SolarWeb.Pneuma.MathA
       }
     }
 
+    // ── Pump power ────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Physical seconds each simulated second stands for. A game day is 60 000 ticks, 1 000
+    /// simulated seconds, and is taken to be a real day (86 400 s) for everything measured in watts:
+    /// machine work (pump power, the convention the processors' power draws are balanced on) and all
+    /// heat transfer — conduction, radiation, convective exchange and gas-to-wall films. Heat carried
+    /// by moving gas (advected enthalpy, flow and compression work, latent heat) follows the moles
+    /// actually moved and needs no clock.
+    /// </summary>
+    public const float PhysicalSecondsPerSimSecond = 86.4f;
+
+    /// <summary>Wire-to-fluid efficiency of a pump, fan or compressor (motor × impeller).</summary>
+    public const float PumpEfficiency = 0.6f;
+
+    /// <summary>
+    /// Inlet pressure floor for the power limit. Only guards the logarithm; far below anything a
+    /// mechanical pump reaches, so a vacuum pump still slows as its inlet empties.
+    /// </summary>
+    public const float PumpPowerMinSourcePressureKpa = 0.01f;
+
+    /// <summary>Joules of fluid work a pump of <paramref name="maxPowerW"/> can do per simulated second.</summary>
+    public static float PumpEnergyBudgetJPerSimSecond(float maxPowerW) =>
+        maxPowerW * PumpEfficiency * PhysicalSecondsPerSimSecond;
+
+    /// <summary>
+    /// Ideal (isothermal) work to move one mole of gas from <paramref name="pSrc"/> up to
+    /// <paramref name="pDest"/>: R·T·ln(pDest/pSrc). Zero when pumping level or downhill.
+    /// </summary>
+    public static float GasPumpWorkPerMoleJ(float pDest, float pSrc, float tSrc)
+    {
+      if (pDest <= pSrc) return 0f;
+      float ratio = pDest / math.max(PumpPowerMinSourcePressureKpa, pSrc);
+      return 8.314f * math.clamp(tSrc, 1f, PumpMaxSourceTempK) * math.log(math.max(1f, ratio));
+    }
+
+    /// <summary>
+    /// A gas pump's molar rate (µmol/s) after its head curve and its power. The head curve falls
+    /// linearly to zero at <paramref name="maxHeadKpa"/> of back-pressure; the power limit then
+    /// caps the rate so the work done on the gas stays within the motor's rating — a 50 W fan
+    /// cannot hold 30 mol/s against 50 kPa (≈36 kW). No limit when <paramref name="maxPowerW"/> ≤ 0.
+    /// </summary>
+    public static float LimitGasPumpRate(float pumpRate, float pSrc, float pDest, float tSrc, float maxHeadKpa, float maxPowerW)
+    {
+      if (pumpRate <= 0f) return 0f;
+      if (maxHeadKpa > 0f)
+        pumpRate *= math.max(0f, 1f - math.max(0f, pDest - pSrc) / maxHeadKpa);
+      if (maxPowerW > 0f)
+      {
+        float workPerMole = GasPumpWorkPerMoleJ(pDest, pSrc, tSrc);
+        if (workPerMole > 1e-6f)
+          pumpRate = math.min(pumpRate, PumpEnergyBudgetJPerSimSecond(maxPowerW) / workPerMole * 1e6f);
+      }
+      return pumpRate;
+    }
+
+    /// <summary>
+    /// A liquid pump's molar rate (µmol/s) after its head curve and its power: lifting a liquid
+    /// of molar volume <paramref name="molarVolumeM3"/> against <paramref name="backKpa"/> costs
+    /// ΔP·V per mole. No limit when <paramref name="maxPowerW"/> ≤ 0.
+    /// </summary>
+    public static float LimitLiquidPumpRate(float pumpRate, float backKpa, float molarVolumeM3, float maxHeadKpa, float maxPowerW)
+    {
+      if (pumpRate <= 0f) return 0f;
+      float back = math.max(0f, backKpa);
+      if (maxHeadKpa > 0f)
+        pumpRate *= math.max(0f, 1f - back / maxHeadKpa);
+      if (maxPowerW > 0f)
+      {
+        float workPerMole = back * 1000f * math.max(0f, molarVolumeM3);
+        if (workPerMole > 1e-9f)
+          pumpRate = math.min(pumpRate, PumpEnergyBudgetJPerSimSecond(maxPowerW) / workPerMole * 1e6f);
+      }
+      return pumpRate;
+    }
+
     /// <summary>
     /// Calculates the adiabatic compression work (Joules) performed by a pump.
     /// </summary>
-    public static float CalculatePumpWorkJ(float pDest, float pSrc, float tSrc, float inflowUMoles, float pumpRate, float timeStep, float maxPumpPressure)
+    public static float CalculatePumpWorkJ(float pDest, float pSrc, float tSrc, float inflowUMoles, float pumpRate, float timeStep, float maxPumpPressure, float maxPumpPowerW = 0f)
     {
       if (pumpRate <= 0f || maxPumpPressure <= 0f || inflowUMoles <= 1e-9f) return 0f;
 
-      float deltaP = pDest - pSrc;
-
-      if (maxPumpPressure > 0f)
-      {
-        float backPressure = math.max(0f, deltaP);
-        float pumpScale = math.max(0f, 1f - backPressure / maxPumpPressure);
-        pumpRate *= pumpScale;
-      }
+      // The same head curve and power limit the flux kernels applied to the flow.
+      pumpRate = LimitGasPumpRate(pumpRate, pSrc, pDest, tSrc, maxPumpPressure, maxPumpPowerW);
 
       // Compression work only applies when pumping uphill (pDest > pSrc): the ratio is
       // floored at exactly 1 so level or downhill pumping generates zero heat. A higher
@@ -223,7 +326,12 @@ namespace SolarWeb.Pneuma.MathA
       float workPerMole = 8.314f * math.clamp(tSrc, 1f, PumpMaxSourceTempK) * math.log(pRatio);
 
       float actualPumpUMoles = math.min(pumpRate * timeStep, inflowUMoles);
-      return actualPumpUMoles * 1e-6f * workPerMole;
+      float workJ = actualPumpUMoles * 1e-6f * workPerMole;
+      // First Law: the gas cannot receive more work than the motor delivers to it over the
+      // physical time this step stands for (see PumpEnergyBudgetJPerSimSecond).
+      if (maxPumpPowerW > 0f)
+        workJ = math.min(workJ, PumpEnergyBudgetJPerSimSecond(maxPumpPowerW) * timeStep);
+      return workJ;
     }
 
     // ── Structural heat paths ─────────────────────────────────────────────────────
@@ -242,6 +350,19 @@ namespace SolarWeb.Pneuma.MathA
     /// Must match RegionFaceLink.VesselFaceType, which this assembly cannot reference.
     /// </summary>
     public const byte VesselFaceType = 3;
+
+    /// <summary>
+    /// FaceType of a spacecraft radiator panel wall facing the space around it. Behaves identically
+    /// to <see cref="VesselFaceType"/> for vessel-wall film conduction and shell/air-side routing,
+    /// except that when facing the sentinel it radiates to the shadowed orbital sky
+    /// (<c>RadiatorSkyTemperatureK</c>) rather than the sunlit hull equilibrium temperature.
+    ///
+    /// Must match RegionFaceLink.RadiatorFaceType, which this assembly cannot reference.
+    /// </summary>
+    public const byte RadiatorFaceType = 4;
+
+    /// <summary>True for vessel-wall face types (pipes, tanks, and radiator panels).</summary>
+    public static bool IsVesselFace(byte faceType) => faceType == VesselFaceType || faceType == RadiatorFaceType;
 
     /// <summary>Natural-convection film coefficient between still indoor air and a surface, W/(m²·K), at one atmosphere.</summary>
     public const float IndoorFilmCoefficientWm2K = 5f;
@@ -281,6 +402,23 @@ namespace SolarWeb.Pneuma.MathA
         return math.min(MaxFilmPressureFactor, math.sqrt(p / standard));
 
       return (p / RarefiedFilmPressureKpa) * math.sqrt(RarefiedFilmPressureKpa / standard);
+    }
+
+    /// <summary>Reference molar heat capacity of standard air (J/(mol*K)), used to normalize gas-property film scaling.</summary>
+    public const float StandardAirMolarCp = 29.1f;
+
+    /// <summary>
+    /// Surface-film scaling factor taking both gas pressure and the gas mixture's thermal properties
+    /// (molar heat capacity relative to air) into account. Returns the exact same value as
+    /// <see cref="FilmPressureFactor"/> for standard air, while scaling up for high-Cp coolants
+    /// (e.g. CO2, CH4, H2O vapor, SF6) and down for monatomic gases (e.g. Ar, He).
+    /// </summary>
+    public static float FilmGasFactor(float pressureKpa, float mixtureMolarCp)
+    {
+      float pFactor = FilmPressureFactor(pressureKpa);
+      if (pFactor <= 0f) return 0f;
+      float cpRatio = mixtureMolarCp > 0f ? math.clamp(mixtureMolarCp / StandardAirMolarCp, 0.25f, 4f) : 1f;
+      return pFactor * cpRatio;
     }
 
     /// <summary>Two conductances (W/K) in series. Zero if either path is broken.</summary>
@@ -364,6 +502,11 @@ namespace SolarWeb.Pneuma.MathA
     /// eddy velocities. Heat_EqualizesBetweenRooms_WithinTargetTime now seeds from pressure
     /// equilibrium and measures the e-folding time as a ratio across a window, so it responds to this
     /// constant: it fails at 0.014 and passes at 0.025.
+    ///
+    /// Since the game-clock change the exchange is no longer held back by slow gas flow, so the
+    /// measured tau matches the analytic figure: 25 / (2 * 0.025 * 7.5) = 67 s (measured 64 s), not
+    /// the 2-minute target above. 0.025 was kept, because the same constant drives composition
+    /// mixing; the gate now asserts the analytic tau for whatever value this holds.
     ///
     /// At this value the term sits at ~1.2% of the gradEquilLimit clamp in
     /// ComputeRegionGasDiffusion, so it still converges geometrically with no risk of gradient

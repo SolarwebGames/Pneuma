@@ -29,6 +29,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> CellMinColDia;
     [ReadOnly] public NativeArray<float> CellMaxColDia;
     [ReadOnly] public NativeArray<float> CellPumpRate;
+    /// <summary>Motor rating (W) of a wall-seated pump in each cell. Optional.</summary>
+    [ReadOnly] public NativeArray<float> CellPumpPowerW;
+    /// <summary>Shut-off head (kPa) of a wall-seated pump in each cell. Optional.</summary>
+    [ReadOnly] public NativeArray<float> CellPumpMaxHeadKpa;
     [ReadOnly] public NativeArray<sbyte> CellFlowDirX;
     [ReadOnly] public NativeArray<sbyte> CellFlowDirZ;
     [ReadOnly] public NativeArray<byte> CellFlags;
@@ -76,6 +80,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<float> MaxCollisionDiameter;
     [NativeDisableParallelForRestriction] public NativeArray<float> FaceActivePumpRate;
     [NativeDisableParallelForRestriction] public NativeArray<sbyte> FaceFlowDirection;
+    // Written only for faces that cross a pump, so pipe and holder faces keep their own ratings.
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceMaxPumpPowerW;
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceMaxPumpPressureKpa;
 
     public void Execute(int i)
     {
@@ -161,6 +168,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float maxColDia = float.MaxValue;
       float finalPumpRate = 0f;
       sbyte finalFlowDir = 0;
+      float finalPumpPowerW = 0f;
+      float finalPumpHeadKpa = 0f;
+      bool anyPump = false;
       float minMaxPressure = float.MaxValue;
 
       for (int l = 0; l < linkCount; l++)
@@ -208,7 +218,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
           byte flags = CellFlags[currentWorldIdx];
 
-          if ((flags & 8) != 0 || (flags & 32) != 0)
+          // A barrier in an outdoor cell — a shut door with open sky above it, which RimWorld counts
+          // as a one-cell outdoor room — still seals the opening. Ending the walk on the outdoor flag
+          // alone skipped the door and left every unroofed exterior door wide open (on a seafloor
+          // map the sea poured straight through a closed hatch). Count it, then end the walk.
+          bool outdoorBarrier = (flags & 8) == 0 && (flags & 32) != 0 && (flags & 1) != 0;
+
+          if (((flags & 8) != 0 || (flags & 32) != 0) && !outdoorBarrier)
           {
             linkGasR += 0.5f / (1.0f * 2.5f);
             if (!hitBarrier) linkMaxP = float.MaxValue;
@@ -245,9 +261,21 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           if (fdirX != 0 || fdirZ != 0)
           {
             linkPumpRate = CellPumpRate[currentWorldIdx];
+            anyPump = true;
+            // Pumps side by side across one face add their motors; their shut-off head is the
+            // strongest one's.
+            if (CellPumpPowerW.IsCreated) finalPumpPowerW += CellPumpPowerW[currentWorldIdx];
+            if (CellPumpMaxHeadKpa.IsCreated) finalPumpHeadKpa = math.max(finalPumpHeadKpa, CellPumpMaxHeadKpa[currentWorldIdx]);
             int dot = dir.x * fdirX + dir.z * fdirZ;
             if (dot > 0) linkFlowDir = 1;
             else if (dot < 0) linkFlowDir = -1;
+          }
+
+          if (outdoorBarrier)
+          {
+            linkGasR += 0.5f / (1.0f * 2.5f);
+            endsOutdoors = true;
+            break;
           }
         }
 
@@ -281,6 +309,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       MaxCollisionDiameter[faceIdx] = maxColDia;
       FaceActivePumpRate[faceIdx] = finalPumpRate;
       FaceFlowDirection[faceIdx] = finalFlowDir;
+      if (anyPump && FaceMaxPumpPowerW.IsCreated && FaceMaxPumpPressureKpa.IsCreated)
+      {
+        FaceMaxPumpPowerW[faceIdx] = finalPumpPowerW;
+        FaceMaxPumpPressureKpa[faceIdx] = finalPumpHeadKpa;
+      }
     }
   }
 }

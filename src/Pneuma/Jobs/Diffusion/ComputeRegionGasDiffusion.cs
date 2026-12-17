@@ -24,6 +24,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
     [ReadOnly, NoAlias] public NativeArray<float> MolarFractions;
     [NativeDisableParallelForRestriction, NoAlias] public NativeArray<float> FaceGasFlux;
+    [ReadOnly] public NativeArray<float> GasMolarHeatCapacityCp;
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceTotalGasFlux;
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceTotalHeatCapFlux;
 
     [ReadOnly] public NativeArray<int> FaceRegionA;
     [ReadOnly] public NativeArray<int> FaceRegionB;
@@ -45,6 +48,15 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
+    /// <summary>Motor rating (W) of each face's pump; caps its flow by the work it can do. Optional.</summary>
+    [ReadOnly] public NativeArray<float> FaceMaxPumpPowerW;
+    /// <summary>Implicitly resolved pump flow (ResolvePumpRates). Optional; used in place of the curve when present.</summary>
+    [ReadOnly] public NativeArray<float> FaceEffectivePumpRate;
+    /// <summary>Extra µmol each pump may draw from its inlet this step (PrecomputeFacePhysics). Optional.</summary>
+    [ReadOnly] public NativeArray<float> FacePumpSourceCreditUMol;
+    /// <summary>µmol that left each side of a regulated face through its other faces last step (PrecomputeFacePhysics). Optional.</summary>
+    [ReadOnly] public NativeArray<float> FaceRegulatorOutflowCreditA;
+    [ReadOnly] public NativeArray<float> FaceRegulatorOutflowCreditB;
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
     /// <summary>Per-face <see cref="SolarWeb.Pneuma.Data.RegulatorModes"/>: how FaceRegulatorKpa limits flow.</summary>
     [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
@@ -55,6 +67,17 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> FacePortDepthB;
     [ReadOnly] public NativeArray<byte> RetainsLiquidPool;
     [ReadOnly] public NativeArray<float> LiquidVolumeM3;
+    /// <summary>Optional: ice volume per region; with the liquid it sets the surface over a port.</summary>
+    [ReadOnly] public NativeArray<float> SolidVolumeM3;
+    /// <summary>Per region, 1 where the region floods (RegionPhysicsBuffer.Floodable): its ports go under like a vessel's.</summary>
+    [ReadOnly] public NativeArray<byte> Floodable;
+
+    /// <summary>
+    /// True when the outdoors is a liquid body (ExternalEnvironment.IsSubmerged). The sentinel then
+    /// holds no free gas: every port onto it is under liquid, so nothing diffuses or flows in from it,
+    /// while gas above its pressure still escapes out to it (advection uses the source side's port).
+    /// </summary>
+    public bool SentinelSubmerged;
 
     [ReadOnly] public NativeArray<float> FaceWindExposureX;
     [ReadOnly] public NativeArray<float> FaceWindExposureZ;
@@ -62,6 +85,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<int> RegionFaceCounts;
+    [ReadOnly] public NativeArray<float> RegionPumpedInflowPerOutflowFace;
     [ReadOnly] public NativeArray<int> DynRegionFaceCount;
     public int DynamicRegionPoolStart;
     public int SentinelRegionIndex;
@@ -111,6 +135,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float* nAs = stackalloc float[MaxBatch];
       float* nBs = stackalloc float[MaxBatch];
       float* dirPumpRates = stackalloc float[MaxBatch];
+      float* pumpSourceCredits = stackalloc float[MaxBatch];
       float* advLimits = stackalloc float[MaxBatch];
       float* safetyFactors = stackalloc float[MaxBatch];
       float* headroomQuarter = stackalloc float[MaxBatch];
@@ -124,6 +149,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float* fracBs = stackalloc float[MaxBatch];
       bool anyValve = false;
       bool anyRegulator = false;
+      bool anyActive = false;
 
       float combinedScale = TimeStep * 1_000_000f;
 
@@ -155,10 +181,20 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           continue;
         }
 
+        float perm = FaceGasPermeability[fIdx];
+        float vel = FaceLimitedVel[fIdx];
+        float pumpRateRaw = FaceActivePumpRate[fIdx];
+        if (perm <= 0f && vel == 0f && pumpRateRaw == 0f)
+        {
+          skip[j] = 1;
+          skipMask[j] = -1;
+          continue;
+        }
+
         skip[j] = 0;
         skipMask[j] = 0;
+        anyActive = true;
 
-        float perm = FaceGasPermeability[fIdx];
         perms[j] = perm;
         tFactors[j] = FaceTFactor[fIdx];
 
@@ -169,10 +205,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         // Wind must pass the same permeability gate as pressure-driven flow. FaceLimitedVel is
         // already scaled by permeability in PrecomputeFacePhysics, so a sealed face contributes no
-        // bulk flow â€” but FaceAggregator accumulates WindExposure for every contributing cell
+        // bulk flow — but FaceAggregator accumulates WindExposure for every contributing cell
         // regardless of how sealed it is, so an ungated wind term advected gas straight through an
         // intact wall. Per-face, so it scales every gas equally and the cancellation below holds.
-        float vel = FaceLimitedVel[fIdx];
         float windVel = (WindVelocity.x * FaceWindExposureX[fIdx] + WindVelocity.y * FaceWindExposureZ[fIdx])
             * perm;
         float combinedVel = vel + windVel;
@@ -223,6 +258,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
         float nA = (float)TotalUMoles[iA];
         float nB = (float)TotalUMoles[iB];
+        // Credit simultaneous pumped inflow into a small intermediate plenum on passive faces so
+        // the source-drain cap does not force the pipe to inflate just to pass its pumped flow.
+        if (flowDir == 0 && RegionPumpedInflowPerOutflowFace.IsCreated)
+        {
+          if (!aSent && iA < DynamicRegionPoolStart) nA += RegionPumpedInflowPerOutflowFace[iA] * TimeStep * 2f;
+          if (!bSent && iB < DynamicRegionPoolStart) nB += RegionPumpedInflowPerOutflowFace[iB] * TimeStep * 2f;
+        }
         nAs[j] = nA;
         nBs[j] = nB;
 
@@ -237,23 +279,25 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         // cancelling. The larger count is the tighter limit, so max() is the safe direction.
         faceScales[j] = (float)math.max(GetFaceCount(iA), GetFaceCount(iB));
 
-        // Back-pressure: reduce pump rate as destination pressure rises above source.
+        // Back-pressure and motor power: the head curve and the work the pump can afford.
         float pumpRate = FaceActivePumpRate[fIdx];
-        float maxPumpPressure = FaceMaxPumpPressureKpa[fIdx];
-        if (pumpRate != 0f && maxPumpPressure > 0f)
+        if (pumpRate > 0f && flowDir != 0)
         {
-          float pA = PressureKpa[iA];
-          float pB = PressureKpa[iB];
-          float backPressure = math.select(
-            math.max(0f, pA - pB),
-            math.max(0f, pB - pA),
-            flowDir > 0);
-          float pumpScale = math.max(0f, 1f - backPressure / maxPumpPressure);
-          pumpRate *= pumpScale;
+          int src = flowDir > 0 ? iA : iB;
+          int dst = flowDir > 0 ? iB : iA;
+          float maxPowerW = FaceMaxPumpPowerW.IsCreated ? FaceMaxPumpPowerW[fIdx] : 0f;
+          pumpRate = FaceEffectivePumpRate.IsCreated
+              ? FaceEffectivePumpRate[fIdx]
+              : SolarWeb.Pneuma.MathA.ThermalMath.LimitGasPumpRate(
+                  pumpRate, PressureKpa[src], PressureKpa[dst], TemperatureK[src],
+                  FaceMaxPumpPressureKpa[fIdx], maxPowerW);
         }
         // A pump whose inlet is under liquid lifts liquid instead (AccumulateRegionDiffusionFlux).
         pumpRate *= flowDir > 0 ? gasPassA[j] : gasPassB[j];
         dirPumpRates[j] = (float)flowDir * pumpRate;
+        // What reached the pump's inlet through its other faces last step (PrecomputeFacePhysics):
+        // a refilled small inlet can pass that on as well as half its own contents.
+        pumpSourceCredits[j] = (flowDir != 0 && FacePumpSourceCreditUMol.IsCreated) ? FacePumpSourceCreditUMol[fIdx] : 0f;
 
         advLimits[j] = math.abs(FaceMaxSafeAdvection[fIdx] * 1_000_000f);
         safetyFactors[j] = (flowDir != 0) ? 0.9f : 0.5f;
@@ -291,6 +335,25 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       bool canVectorize = FluxKernels.UseVector && Vector.IsHardwareAccelerated;
       int w = Vector<float>.Count;
+
+      bool fusedSum = FaceTotalGasFlux.IsCreated && FaceTotalHeatCapFlux.IsCreated && GasMolarHeatCapacityCp.IsCreated;
+      float* pTotalGas = fusedSum ? (float*)FaceTotalGasFlux.GetUnsafePtr() + startIndex : null;
+      float* pTotalHeat = fusedSum ? (float*)FaceTotalHeatCapFlux.GetUnsafePtr() + startIndex : null;
+      if (fusedSum)
+      {
+        UnsafeUtility.MemClear(pTotalGas, (long)count * sizeof(float));
+        UnsafeUtility.MemClear(pTotalHeat, (long)count * sizeof(float));
+      }
+
+      if (!anyActive)
+      {
+        long rowBytes = (long)count * sizeof(float);
+        for (int g = 0; g < GasCount; g++)
+        {
+          UnsafeUtility.MemClear(fluxOut + (g * FaceStride + startIndex), rowBytes);
+        }
+        return;
+      }
 
       var vZero = Vector<float>.Zero;
       var vOne = Vector<float>.One;
@@ -425,6 +488,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
               bool netSrcIsSentinel = forward ? aIsSentinel[k] != 0 : bIsSentinel[k] != 0;
               if (netSrcIsSentinel)
                 combinedLimit = (headroomQuarter[k] * netSrcFrac) / headroomFaceCount[k];
+              else if (forward == (flowDirs[k] > 0) && flowDirs[k] != 0)
+                combinedLimit += pumpSourceCredits[k] * netSrcFrac;
 
               fluxVal = math.clamp(fluxVal, -combinedLimit, combinedLimit);
               fluxVal = math.select(math.min(0f, fluxVal), math.max(0f, fluxVal), flowDir > 0);
@@ -445,7 +510,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
                 bool canPass = (gasDiameter >= pMinDia[k]) & (gasDiameter <= pMaxDia[k]);
                 if (canPass)
                 {
-                  fv = ApplyRegulator(fv, maxRegP, FaceRegulatorMode[startIndex + k], faceA[k], faceB[k], fracAs[k], fracBs[k]);
+                  fv = ApplyRegulator(fv, maxRegP, FaceRegulatorMode[startIndex + k], faceA[k], faceB[k], fracAs[k], fracBs[k], startIndex + k);
                   gasFlux[k] = fv;
                 }
               }
@@ -513,6 +578,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           {
             combinedLimit = (headroomQuarter[j] * netSrcFrac) / headroomFaceCount[j];
           }
+          else if (forward == (flowDirs[j] > 0) && flowDirs[j] != 0)
+          {
+            combinedLimit += pumpSourceCredits[j] * netSrcFrac;
+          }
 
           fluxVal = math.clamp(fluxVal, -combinedLimit, combinedLimit);
 
@@ -524,15 +593,37 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           float maxRegP = pRegKpa[j];
           if (maxRegP >= 0f && fluxVal != 0f)
           {
-            fluxVal = ApplyRegulator(fluxVal, maxRegP, FaceRegulatorMode[startIndex + j], iA, iB, fracA, fracB);
+            fluxVal = ApplyRegulator(fluxVal, maxRegP, FaceRegulatorMode[startIndex + j], iA, iB, fracA, fracB, startIndex + j);
           }
 
           gasFlux[j] = fluxVal * mask;
         }
+
+        if (fusedSum)
+        {
+          float cp = GasMolarHeatCapacityCp[g];
+          int k = 0;
+          if (canVectorize)
+          {
+            var vCp = new Vector<float>(cp);
+            for (; k <= count - w; k += w)
+            {
+              Vector<float> vf = Vector.LoadUnsafe(ref *(gasFlux + k));
+              (Vector.LoadUnsafe(ref *(pTotalGas + k)) + vf).StoreUnsafe(ref *(pTotalGas + k));
+              (Vector.LoadUnsafe(ref *(pTotalHeat + k)) + vf * vCp).StoreUnsafe(ref *(pTotalHeat + k));
+            }
+          }
+          for (; k < count; k++)
+          {
+            float f = gasFlux[k];
+            pTotalGas[k] += f;
+            pTotalHeat[k] += f * cp;
+          }
+        }
       }
     }
 
-    private float ApplyRegulator(float fluxVal, float maxRegP, byte mode, int iA, int iB, float fracA, float fracB)
+    private float ApplyRegulator(float fluxVal, float maxRegP, byte mode, int iA, int iB, float fracA, float fracB, int fIdx)
     {
       if (mode == SolarWeb.Pneuma.Data.RegulatorModes.HoldSource)
       {
@@ -569,6 +660,11 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float srcFrac = (fluxVal > 0f) ? fracA : fracB;
 
         float faceLimit = (uMolesToLimit * 0.25f * srcFrac) / (float)GetFaceCount(iDest);
+        // A destination that passes gas on as fast as it receives it (a pipe feeding a radiator) is
+        // nowhere near its setpoint for that through-flow: let it through on top of the quarter-gap
+        // approach, or a 0.15 m³ pipe far below a 101 kPa setpoint held its vent to ~7 mol/s.
+        if (iDest == iB ? FaceRegulatorOutflowCreditB.IsCreated : FaceRegulatorOutflowCreditA.IsCreated)
+          faceLimit += (iDest == iB ? FaceRegulatorOutflowCreditB[fIdx] : FaceRegulatorOutflowCreditA[fIdx]) * srcFrac;
         fluxVal = (fluxVal > 0f)
             ? math.min(fluxVal, math.max(0f, faceLimit))
             : math.max(fluxVal, math.min(0f, -faceLimit));
@@ -576,13 +672,19 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       return fluxVal;
     }
 
-    /// <summary>How far under liquid this face's port is on one side; 0 for anything but a pooled vessel.</summary>
+    /// <summary>
+    /// How far under liquid this face's port is on one side: 1 for a submerged sentinel, the level
+    /// against the port's depth for a pooled vessel or floodable room, 0 for anything else.
+    /// </summary>
     private float PortSubmergence(int region, int fIdx, bool sideA)
     {
+      if (region == SentinelRegionIndex) return SentinelSubmerged ? 1f : 0f;
       if (!FacePortDepthA.IsCreated || !RetainsLiquidPool.IsCreated || !LiquidVolumeM3.IsCreated) return 0f;
-      if (region == SentinelRegionIndex || RetainsLiquidPool[region] == 0) return 0f;
+      bool pooled = RetainsLiquidPool[region] != 0 || (Floodable.IsCreated && Floodable[region] != 0);
+      if (!pooled) return 0f;
       float depth = sideA ? FacePortDepthA[fIdx] : FacePortDepthB[fIdx];
-      return SolarWeb.Pneuma.MathA.LiquidMath.Submergence(LiquidVolumeM3[region], RegionVolumes[region], depth);
+      float solid = SolidVolumeM3.IsCreated && region < SolidVolumeM3.Length ? math.max(0f, SolidVolumeM3[region]) : 0f;
+      return SolarWeb.Pneuma.MathA.LiquidMath.Submergence(LiquidVolumeM3[region] + solid, RegionVolumes[region], depth);
     }
 
     private int GetFaceCount(int regIdx)

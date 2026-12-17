@@ -11,6 +11,17 @@ namespace SolarWeb.Pneuma.Data
 		/// </summary>
 		public const byte VesselFaceType = 3;
 
+		/// <summary>
+		/// FaceType of a spacecraft radiator panel wall facing the space around it. Behaves like
+		/// <see cref="VesselFaceType"/>, except that when facing the sentinel it radiates to the
+		/// shadowed orbital sky (<c>RadiatorSkyTemperatureK</c>) rather than the sunlit hull sink.
+		/// Mirrored by ThermalMath.RadiatorFaceType.
+		/// </summary>
+		public const byte RadiatorFaceType = 4;
+
+		/// <summary>True for vessel-wall face types (pipes, tanks, and radiator panels).</summary>
+		public static bool IsVesselFace(byte faceType) => faceType == VesselFaceType || faceType == RadiatorFaceType;
+
 		public int RegionA;
 		public int RegionB;
 		public byte FaceType;
@@ -30,6 +41,11 @@ namespace SolarWeb.Pneuma.Data
 		/// effective pump rate reaches zero via linear falloff. 0 = unlimited.
 		/// </summary>
 		public float MaxPumpPressureKpa = 0f;
+		/// <summary>
+		/// Maximum electrical/shaft power (W) the pump can inject as compression heating (First Law
+		/// of Thermodynamics). 0 = uncapped (ideal isothermal compression work).
+		/// </summary>
+		public float MaxPumpPowerW = 0f;
 		public float RegulatorKpa = -1f;
 		/// <summary>
 		/// How <see cref="RegulatorKpa"/> is applied: <see cref="RegulatorModes.CapDestination"/> (the

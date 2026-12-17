@@ -24,6 +24,8 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> CellMinColDia;
     public NativeArray<float> CellMaxColDia;
     public NativeArray<float> CellPumpRate;
+    public NativeArray<float> CellPumpPowerW;
+    public NativeArray<float> CellPumpMaxHeadKpa;
     public NativeArray<sbyte> CellFlowDirX;
     public NativeArray<sbyte> CellFlowDirZ;
     public NativeArray<byte> CellFlags; // bit0=isBarrier, bit2=hasBuilding, bit3=isSimulated
@@ -75,6 +77,8 @@ namespace SolarWeb.Pneuma.Grid
       CellMinColDia.Resize(worldCellCount);
       CellMaxColDia.Resize(worldCellCount);
       CellPumpRate.Resize(worldCellCount);
+      CellPumpPowerW.Resize(worldCellCount);
+      CellPumpMaxHeadKpa.Resize(worldCellCount);
       CellFlowDirX.Resize(worldCellCount);
       CellFlowDirZ.Resize(worldCellCount);
       CellFlags.Resize(worldCellCount);
@@ -108,6 +112,8 @@ namespace SolarWeb.Pneuma.Grid
       CellMinColDia.SafeDispose();
       CellMaxColDia.SafeDispose();
       CellPumpRate.SafeDispose();
+      CellPumpPowerW.SafeDispose();
+      CellPumpMaxHeadKpa.SafeDispose();
       CellFlowDirX.SafeDispose();
       CellFlowDirZ.SafeDispose();
       CellFlags.SafeDispose();

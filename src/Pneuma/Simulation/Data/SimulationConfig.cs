@@ -28,6 +28,10 @@ namespace SolarWeb.Pneuma.Data
 		public float[] CellMinColDia;
 		public float[] CellMaxColDia;
 		public float[] CellPumpRate;
+		/// <summary>Motor rating (W) of a wall-seated pump per world cell. Optional (null: no power limit).</summary>
+		public float[]? CellPumpPowerW;
+		/// <summary>Shut-off head (kPa) of a wall-seated pump per world cell. Optional.</summary>
+		public float[]? CellPumpMaxHeadKpa;
 		public sbyte[] CellFlowDirX;
 		public sbyte[] CellFlowDirZ;
 		public byte[] CellFlags;

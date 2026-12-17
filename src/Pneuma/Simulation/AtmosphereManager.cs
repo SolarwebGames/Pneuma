@@ -246,6 +246,27 @@ namespace SolarWeb.Pneuma.Simulation
 		/// Zeroes the per-tick boundary flux accumulator. Always runs: the gas readout and tests read
 		/// <c>BoundaryFluxUMoles</c> as this tick's value whether or not the ledger is enabled.
 		/// </summary>
+		private static unsafe void ClearLiveRegionRows(
+			Unity.Collections.NativeArray<long> buffer,
+			int gasCount,
+			int stride,
+			int liveEnd,
+			int sentinel)
+		{
+			if (!buffer.IsCreated) return;
+			long* ptr = (long*)Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(buffer);
+			long liveBytes = (long)liveEnd * sizeof(long);
+			bool hasSentinel = sentinel >= 0 && sentinel < stride;
+			for (int g = 0; g < gasCount; g++)
+			{
+				long* row = ptr + (g * stride);
+				if (liveBytes > 0)
+					Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemClear(row, liveBytes);
+				if (hasSentinel)
+					row[sentinel] = 0L;
+			}
+		}
+
 		private void ResetBoundaryFlux()
 		{
 			var boundary = State.RegionGasComposition.BoundaryFluxUMoles;
@@ -354,7 +375,8 @@ namespace SolarWeb.Pneuma.Simulation
 			int sent = st.SentinelRegionIndex;
 			var amb = st.AmbientEnvironment;
 
-			st.RegionGasComposition.PressureKpa[sent] = amb.TotalPressureKpa;
+			// Under a liquid body this is the pressure at ceiling height, not at the surface.
+			st.RegionGasComposition.PressureKpa[sent] = amb.SentinelGasPressureKpa;
 			st.RegionPhysicsBuffer.TemperatureK[sent] = amb.TemperatureK;
 			long ambTotal = amb.TotalUMolesInOneCell;
 			st.RegionGasComposition.TotalUMoles[sent] = ambTotal;
@@ -415,6 +437,10 @@ namespace SolarWeb.Pneuma.Simulation
 					CellMinColDia = State.TopologyBuffer.CellMinColDia,
 					CellMaxColDia = State.TopologyBuffer.CellMaxColDia,
 					CellPumpRate = State.TopologyBuffer.CellPumpRate,
+					CellPumpPowerW = State.TopologyBuffer.CellPumpPowerW,
+					CellPumpMaxHeadKpa = State.TopologyBuffer.CellPumpMaxHeadKpa,
+					FaceMaxPumpPowerW = State.RegionFaceBuffer.FaceMaxPumpPowerW,
+					FaceMaxPumpPressureKpa = State.RegionFaceBuffer.FaceMaxPumpPressureKpa,
 					CellFlowDirX = State.TopologyBuffer.CellFlowDirX,
 					CellFlowDirZ = State.TopologyBuffer.CellFlowDirZ,
 					CellFlags = State.TopologyBuffer.CellFlags,
@@ -454,7 +480,7 @@ namespace SolarWeb.Pneuma.Simulation
 					MaxCollisionDiameter = State.RegionFaceBuffer.MaxCollisionDiameter,
 					FaceActivePumpRate = State.RegionFaceBuffer.FaceActivePumpRate,
 					FaceFlowDirection = State.RegionFaceBuffer.FaceFlowDirection
-				}.Schedule(DirtyFaceIndices.Length, 8).Complete();
+				}.ScheduleOrRun(DirtyFaceIndices.Length, 8, default).Complete();
 				DirtyFaceIndices.Clear();
 			}
 			Logging.TickProfiler.End(Logging.TickStage.RecomputeDirtyFaceMetrics, stageStart);
@@ -471,12 +497,10 @@ namespace SolarWeb.Pneuma.Simulation
 				}
 			}
 
-			// Zero out debug flux buffer
-			State.RegionGasComposition.RegionNetFlux.Clear();
-
-			// Plant exchange is staged and applied within Phase 3 but is left in place afterwards so
-			// the readouts and the mass audit can attribute it separately from transport.
-			State.RegionGasComposition.PlantNetFlux.Clear();
+			// Zero out only live region slots (+ sentinel) per gas row instead of clearing the full
+			// RegionStride (~1.46 MB) every tick.
+			ClearLiveRegionRows(State.RegionGasComposition.RegionNetFlux, State.GasCount, State.RegionStride, State.LiveRegionEnd, State.SentinelRegionIndex);
+			ClearLiveRegionRows(State.RegionGasComposition.PlantNetFlux, State.GasCount, State.RegionStride, State.LiveRegionEnd, State.SentinelRegionIndex);
 
 			// Populate sentinel physics slot so diffusion jobs can treat it as a boundary condition.
 			SyncSentinelPhysics();
@@ -504,11 +528,14 @@ namespace SolarWeb.Pneuma.Simulation
 			// means the last name on disk is whatever job hard-crashed. See TickCrashTracer.
 			void Trace(string job) => Logging.TickCrashTracer.Mark(SimulationTick, job);
 
-			// Update wind exposure map if needed.
+			// Update wind exposure map if needed (skip in vacuum where there is no outdoor wind).
 			stageStart = Logging.TickProfiler.Begin();
-			Trace("WindExposure");
-			handle = WindMap.UpdateWindExposure(handle);
-			handle = Complete_WindExposure(handle);
+			if (State.AmbientEnvironment.TotalPressureKpa >= 0.01f)
+			{
+				Trace("WindExposure");
+				handle = WindMap.UpdateWindExposure(handle);
+				handle = Complete_WindExposure(handle);
+			}
 			Logging.TickProfiler.End(Logging.TickStage.WindExposure, stageStart);
 
 			// === Phase 1: Region Physics Sync ===
@@ -525,6 +552,15 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Precompute static and dynamic faces. In sequential mode these run one after the other;
 			// in parallel mode they overlap (both depend on handle, which is not yet completed).
+			// The limiters in both precompute passes read the open-face counts, so refresh them first.
+			// Pump flows depend on the pressures they create; resolve them once, implicitly, so every
+			// kernel below moves the same, non-overshooting amount.
+			Trace("ResolvePumpRates");
+			handle = RegionPhysics.DoResolvePumpRates(timeStep, handle);
+
+			Trace("CountOpenFaces");
+			handle = RegionPhysics.DoCountOpenFaces(handle);
+
 			stageStart = Logging.TickProfiler.Begin();
 			Trace("PrecomputeStaticFaces");
 			var staticFaceHandle = RegionPhysics.DoPrecomputeFacePhysics(timeStep, handle);
@@ -895,8 +931,13 @@ namespace SolarWeb.Pneuma.Simulation
 		/// <summary>
 		/// Registered by the host layer to apply energy to a resolved region index. Kept as a
 		/// callback so Pneuma does not take a dependency on the host's temperature handler.
+		///
+		/// Arguments: world cell the energy was released at, the region that cell resolved to, energy
+		/// (host units), source label. The cell matters when the region is the sentinel: heat released
+		/// outdoors in vacuum has to stay in the structure next to that cell (see OutdoorHeatRouter)
+		/// instead of vanishing into the outdoor reservoir.
 		/// </summary>
-		public Action<int, float, string>? HeatInjector;
+		public Action<int, int, float, string>? HeatInjector;
 
 		/// <summary>
 		/// Queue energy (host units) for a world cell. Applied early in the next simulation tick,
@@ -923,7 +964,7 @@ namespace SolarWeb.Pneuma.Simulation
 				{
 					var (worldIdx, energy, source) = pendingHeat[i];
 					int regIdx = State.GridLookups.WorldToRegionIndex[worldIdx];
-					injector(regIdx, energy, source);
+					injector(worldIdx, regIdx, energy, source);
 				}
 			}
 
@@ -1014,6 +1055,13 @@ namespace SolarWeb.Pneuma.Simulation
 		/// <summary>Stop a continuous heat source immediately rather than waiting for it to lapse.</summary>
 		public void ClearHeatSource(int injectWorldIdx) => heatSources.Remove(injectWorldIdx);
 
+		/// <summary>Stops every continuous heat source at once (test-map resets).</summary>
+		public void ClearAllHeatSources()
+		{
+			heatSources.Clear();
+			parentAdvectionRates.Clear();
+		}
+
 		/// <summary>
 		/// Evaluates every registered thermostat and injects this tick's share of rated energy.
 		/// Must run after RegionGraphMutator.ProcessQueue() and before any job is scheduled.
@@ -1060,7 +1108,7 @@ namespace SolarWeb.Pneuma.Simulation
 					if (tripped) continue;
 				}
 
-				injector(injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source);
+				injector(kvp.Key, injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source);
 			}
 
 			for (int i = 0; i < expiredHeatSources.Count; i++)

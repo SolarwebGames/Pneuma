@@ -18,6 +18,35 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<int> RegionFaceCounts;
     public NativeArray<int> RegionFaceIndices;
 
+    /// <summary>
+    /// Per static region, how many of its faces pass gas this tick (see CountOpenRegionFaces). The
+    /// flow limiters share a region's equilibration budget among these, not among every face it
+    /// has: walls, roof and floor carry nothing and must not throttle the openings that do.
+    /// </summary>
+    public NativeArray<int> RegionOpenFaceCounts;
+
+    /// <summary>
+    /// Per static region, active pumped inflow (µmol/s) per passive outflow face (see
+    /// CountOpenRegionFaces). Used by PrecomputeFacePhysics so small intermediate plenums
+    /// (such as short pipe runs feeding a radiator) can pass steady pumped through-flow
+    /// without building up artificial explicit-Euler back-pressure.
+    /// </summary>
+    public NativeArray<float> RegionPumpedInflowPerOutflowFace;
+
+    /// <summary>
+    /// Per static region, active gas-phase pumped outflow (µmol/s) per passive inflow face (see
+    /// CountOpenRegionFaces). Symmetric counterpart to RegionPumpedInflowPerOutflowFace so return
+    /// pipes being actively evacuated by a downstream vent do not develop an artificial vacuum drop.
+    /// </summary>
+    public NativeArray<float> RegionPumpedOutflowPerInflowFace;
+
+    /// <summary>
+    /// Per static region, total back-pressure-scaled active gas pump flow (µmol/s) touching the
+    /// region (inflow + outflow). Used by ComputeFaceThermalFlux to model HVAC jet entrainment
+    /// stirring across wide-open interior faces of a ventilated room.
+    /// </summary>
+    public NativeArray<float> RegionJetStirringUMolPerS;
+
     public NativeArray<float> FaceGasPermeability;
     public NativeArray<float> FaceThermalConductivity;
     public NativeArray<float> FaceRadiativeConductivity;
@@ -33,6 +62,14 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<sbyte> FaceFlowDirection;
     public NativeArray<float> FaceActivePumpRate;
     public NativeArray<float> FaceMaxPumpPressureKpa;
+    public NativeArray<float> FaceMaxPumpPowerW;
+    /// <summary>Each pump's flow this step after its head curve and motor power, resolved implicitly (ResolvePumpRates).</summary>
+    public NativeArray<float> FaceEffectivePumpRate;
+    /// <summary>Extra µmol a pump may draw from its inlet this step: the inlet's inflow last step (PrecomputeFacePhysics).</summary>
+    public NativeArray<float> FacePumpSourceCreditUMol;
+    /// <summary>For regulated faces: µmol that left side A / B through their other faces last step.</summary>
+    public NativeArray<float> FaceRegulatorOutflowCreditA;
+    public NativeArray<float> FaceRegulatorOutflowCreditB;
     public NativeArray<float> FaceRegulatorKpa;
     public NativeArray<byte> FaceRegulatorMode;
     /// <summary>Port depth on each side, 0 at the top of a vessel to 1 at the bottom. See RegionFaceLink.PortDepthA.</summary>
@@ -88,6 +125,11 @@ namespace SolarWeb.Pneuma.Grid
       FaceFlowDirection.Resize(faceStride);
       FaceActivePumpRate.Resize(faceStride);
       FaceMaxPumpPressureKpa.Resize(faceStride);
+      FaceMaxPumpPowerW.Resize(faceStride);
+      FaceEffectivePumpRate.Resize(faceStride);
+      FacePumpSourceCreditUMol.Resize(faceStride);
+      FaceRegulatorOutflowCreditA.Resize(faceStride);
+      FaceRegulatorOutflowCreditB.Resize(faceStride);
       FaceRegulatorKpa.Resize(faceStride);
       FaceRegulatorMode.Resize(faceStride);
       FacePortDepthA.Resize(faceStride);
@@ -107,6 +149,10 @@ namespace SolarWeb.Pneuma.Grid
 
       RegionFaceOffsets.Resize(regionStride);
       RegionFaceCounts.Resize(regionStride);
+      RegionOpenFaceCounts.Resize(regionStride);
+      RegionPumpedInflowPerOutflowFace.Resize(regionStride);
+      RegionPumpedOutflowPerInflowFace.Resize(regionStride);
+      RegionJetStirringUMolPerS.Resize(regionStride);
       RegionFaceIndices.Resize(faceCount * 2);
 
       RegionFaceToCellOffsets.Resize(faceStride);
@@ -132,6 +178,11 @@ namespace SolarWeb.Pneuma.Grid
       FaceFlowDirection.SafeDispose();
       FaceActivePumpRate.SafeDispose();
       FaceMaxPumpPressureKpa.SafeDispose();
+      FaceMaxPumpPowerW.SafeDispose();
+      FaceEffectivePumpRate.SafeDispose();
+      FacePumpSourceCreditUMol.SafeDispose();
+      FaceRegulatorOutflowCreditA.SafeDispose();
+      FaceRegulatorOutflowCreditB.SafeDispose();
       FaceRegulatorKpa.SafeDispose();
       FaceRegulatorMode.SafeDispose();
       FacePortDepthA.SafeDispose();
@@ -150,6 +201,10 @@ namespace SolarWeb.Pneuma.Grid
       EnclosingFaceThermalFlux.SafeDispose();
       RegionFaceOffsets.SafeDispose();
       RegionFaceCounts.SafeDispose();
+      RegionOpenFaceCounts.SafeDispose();
+      RegionPumpedInflowPerOutflowFace.SafeDispose();
+      RegionPumpedOutflowPerInflowFace.SafeDispose();
+      RegionJetStirringUMolPerS.SafeDispose();
       RegionFaceIndices.SafeDispose();
       RegionFaceToCellOffsets.SafeDispose();
       RegionFaceToCellCounts.SafeDispose();
