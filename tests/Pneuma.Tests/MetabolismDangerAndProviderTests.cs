@@ -287,6 +287,47 @@ public sealed class MetabolismDangerAndProviderTests
     }
 
     [Test]
+    public void DangerBreakdown_MaxFactorMatchesJobDanger_AndNamesTheCause()
+    {
+        var (manager, grid, humanDef) = CreateKethaSim();
+        try
+        {
+            var metabolizer = new StubMetabolizer(position: 2, region: grid.SentinelRegionIndex);
+            manager.Metabolism.AddMetabolizer(metabolizer, humanDef);
+            var batch = (MetabolismBatch)metabolizer.BatchReference!;
+            manager.Tick(1f / 15f, 4);
+
+            var factors = new List<DangerFactor>();
+            foreach (int reg in new[] { 0, 1, grid.SentinelRegionIndex })
+            {
+                MetabolismDangerBreakdown.Collect(manager, batch.DangerBufferIndex, reg, factors);
+                float maxFactor = 0f;
+                foreach (var f in factors) maxFactor = Math.Max(maxFactor, f.Danger);
+                Assert.That(maxFactor, Is.EqualTo(batch.GetDangerLevel(reg)).Within(1e-5f),
+                    $"Region {reg}: the breakdown's worst factor must equal the job's danger.");
+            }
+
+            // The Ketha room has no oxygen: the breakdown must name the O2 deficit and its limit.
+            MetabolismDangerBreakdown.Collect(manager, batch.DangerBufferIndex, 0, factors);
+            var o2 = factors.Find(f => f.GasId == GasO2);
+            Assert.That(o2.Kind, Is.EqualTo(DangerFactorKind.GasDeficit));
+            Assert.That(o2.Limit, Is.EqualTo(0.16f).Within(1e-6f));
+            Assert.That(o2.Danger, Is.EqualTo(1f).Within(1e-6f));
+
+            MetabolismDangerBreakdown.Collect(manager, batch.DangerBufferIndex, 1, factors);
+            Assert.That(factors, Is.Empty, "Breathable room has nothing to report.");
+        }
+        finally
+        {
+            grid.AmbientEnvironment.Dispose();
+            grid.Dispose();
+            manager.ExchangerBuffer.Dispose();
+            manager.Metabolism.Dispose();
+            manager.Dispose();
+        }
+    }
+
+    [Test]
     public void ExternalGasProvider_ProtectsMetabolizerFromKethaAtmosphere()
     {
         var (manager, grid, humanDef) = CreateKethaSim();

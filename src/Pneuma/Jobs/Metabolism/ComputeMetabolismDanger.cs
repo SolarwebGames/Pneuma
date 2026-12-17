@@ -129,47 +129,24 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
             // A. (Removed) Temperature Danger
 
             // B. Pressure Danger
-            if (pressure < (criteria.MinPressure - 1.0f))
-            {
-              float range = criteria.MinPressure - criteria.MinPressureFullDanger;
-              danger = math.max(danger, math.saturate((criteria.MinPressure - pressure) / math.max(1.0f, range)));
-            }
-            else if (pressure > (criteria.MaxPressure + 1.0f))
-            {
-              float range = criteria.MaxPressureFullDanger - criteria.MaxPressure;
-              danger = math.max(danger, math.saturate((pressure - criteria.MaxPressure) / math.max(1.0f, range)));
-            }
+            danger = math.max(danger, criteria.EvaluatePressure(pressure));
 
             // C. Generalized Gas Danger Scan (Sparse)
-            // Check gases that are either present or required/interesting for this batch
+            // Check gases that are either present or required/interesting for this batch.
+            // MetabolismDangerBreakdown repeats this walk for the hover readout: keep them in step.
             ulong checkMask = BatchRelevantGasMasks[b] & (presentMask | BatchRequiredGasMasks[b]);
             int matrixBase = b * GasCount;
 
             while (checkMask != 0)
             {
               int g = math.tzcnt(checkMask);
-              var threshold = BatchGasDangerMatrix[matrixBase + g];
-              float currentFrac = localFracs[g];
-
-              if (currentFrac < threshold.MinFraction)
-              {
-                float range = threshold.MinFraction - threshold.MinFullDangerFraction;
-                danger = math.max(danger, math.saturate((threshold.MinFraction - currentFrac) / math.max(0.0001f, range)));
-              }
-              else if (currentFrac > threshold.MaxFraction)
-              {
-                float range = threshold.MaxFullDangerFraction - threshold.MaxFraction;
-                danger = math.max(danger, math.saturate((currentFrac - threshold.MaxFraction) / math.max(0.0001f, range)));
-              }
+              danger = math.max(danger, BatchGasDangerMatrix[matrixBase + g].Evaluate(localFracs[g]));
               checkMask &= ~(1UL << g);
             }
 
             // D. Biological vulnerability to environmental hazards
-            float effectiveRad = totalRadioactivity * (1.0f - criteria.RadiationResistance) * criteria.RadiationSensitivity;
-            danger = math.max(danger, effectiveRad);
-
-            float effectiveCaustic = causticHazard * (1.0f - criteria.CausticResistance) * criteria.CausticSensitivity;
-            danger = math.max(danger, effectiveCaustic);
+            danger = math.max(danger, criteria.EvaluateRadiation(totalRadioactivity));
+            danger = math.max(danger, criteria.EvaluateCaustic(causticHazard));
 
             // Thermal hazard disabled
 

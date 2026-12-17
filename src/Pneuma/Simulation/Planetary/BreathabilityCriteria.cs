@@ -17,8 +17,8 @@ namespace SolarWeb.Pneuma.Planetary
       ["CO2"] = 0.01f,
       ["CO"] = 0.0002f,
       ["OS2"] = 0.00005f,
-      ["H2S"] = 0.0003f,
-      ["H3N"] = 0.003f,
+      ["H2S"] = 0.00002f, // 20 ppm, OSHA ceiling (Kalyphos BreathableAirLimits)
+      ["H3N"] = 0.00005f, // 50 ppm, OSHA PEL
       ["CH4"] = 0.005f,
     };
 

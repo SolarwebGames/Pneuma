@@ -19,6 +19,29 @@ namespace SolarWeb.Pneuma.Metabolism
     public float RadiationSensitivity;
     public float CausticSensitivity;
 
+    // Shared by ComputeMetabolismDanger and the UI breakdown so the two never disagree.
+
+    /// <summary>Danger (0..1) from total pressure, with a 1 kPa deadband outside each limit.</summary>
+    public readonly float EvaluatePressure(float kpa)
+    {
+      if (kpa < MinPressure - 1.0f)
+        return Saturate((MinPressure - kpa) / Max(1.0f, MinPressure - MinPressureFullDanger));
+      if (kpa > MaxPressure + 1.0f)
+        return Saturate((kpa - MaxPressure) / Max(1.0f, MaxPressureFullDanger - MaxPressure));
+      return 0f;
+    }
+
+    /// <summary>Danger from the mixture's summed radioactivity, after this metabolism's resistance and sensitivity.</summary>
+    public readonly float EvaluateRadiation(float totalRadioactivity) =>
+      totalRadioactivity * (1.0f - RadiationResistance) * RadiationSensitivity;
+
+    /// <summary>Danger from the region's caustic hazard (0..1), after this metabolism's resistance and sensitivity.</summary>
+    public readonly float EvaluateCaustic(float causticHazard) =>
+      causticHazard * (1.0f - CausticResistance) * CausticSensitivity;
+
+    private static float Saturate(float v) => v < 0f ? 0f : v > 1f ? 1f : v;
+    private static float Max(float a, float b) => a > b ? a : b;
+
     public static MetabolismDangerCriteria Default() => new MetabolismDangerCriteria
     {
       MinTemp = 0,
