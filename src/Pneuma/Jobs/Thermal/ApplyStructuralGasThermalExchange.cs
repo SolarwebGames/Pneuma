@@ -147,9 +147,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       }
 
       float gasTemp = TemperatureK[rIdx];
-      float film = ThermalMath.FilmPressureFactor(PressureKpa[rIdx]);
-      float eFlux = EnclosingThermalConductance[rIdx] * film * (EnclosingTemperatureK[rIdx] - gasTemp) * TimeStep;
-      float iFlux = InternalMassThermalConductance[rIdx] * film * (InternalMassTemperatureK[rIdx] - gasTemp) * TimeStep;
+      float film = ThermalMath.FilmGasFactor(PressureKpa[rIdx], MixtureMolarCp[rIdx]);
+      // Wall films run on the game-day clock (PhysicalSecondsPerSimSecond), like the pumps that move
+      // the gas: a slow pumpdown chilled room air ~90 K below its walls because gas left 86x faster
+      // than the walls could warm what stayed, freezing Ketha ammonia out of the air. ApplyPair clamps
+      // each exchange to the pair's equilibrium, so the stiffer film cannot overshoot.
+      float filmSeconds = TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
+      float eFlux = EnclosingThermalConductance[rIdx] * film * (EnclosingTemperatureK[rIdx] - gasTemp) * filmSeconds;
+      float iFlux = InternalMassThermalConductance[rIdx] * film * (InternalMassTemperatureK[rIdx] - gasTemp) * filmSeconds;
 
       EnclosingGasHeatFlux[rIdx] = eFlux;
       InternalMassGasHeatFlux[rIdx] = iFlux;

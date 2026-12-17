@@ -26,6 +26,16 @@ namespace SolarWeb.Pneuma.Simulation
     /// <summary>Which node carries a region's side of a structural or radiative face. See ThermalMath.UsesShellNode.</summary>
     public static bool UsesShellNode(float enclosingThermalCapacity, bool isAirSideOfVessel) =>
       ThermalMath.UsesShellNode(enclosingThermalCapacity, isAirSideOfVessel);
+
+    /// <summary>Sky with no planet in view, K. See SkyRadiation.</summary>
+    public const float DeepSpaceSkyK = SkyRadiation.DeepSpaceK;
+
+    /// <summary>Orientation-averaged view factor of a planet from altitude h/R. See SkyRadiation.PlanetViewFactor.</summary>
+    public static float PlanetViewFactor(float altitudeOverRadius) => SkyRadiation.PlanetViewFactor(altitudeOverRadius);
+
+    /// <summary>Radiative sink temperature for a planet in partial view. See SkyRadiation.EffectiveSkyTemperatureK.</summary>
+    public static float EffectiveSkyTemperatureK(float planetViewFactor, float planetInfraredK, float backgroundK = SkyRadiation.DeepSpaceK) =>
+      SkyRadiation.EffectiveSkyTemperatureK(planetViewFactor, planetInfraredK, backgroundK);
   }
 
   /// <summary>

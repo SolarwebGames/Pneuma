@@ -25,6 +25,8 @@ namespace SolarWeb.Pneuma.Tests
 
     private const float AmbientKpa = 101.325f;
     private const float VacuumKpa = 0.0001f;
+    // Heat flows on the game clock: one sim second carries ThermalMath.PhysicalSecondsPerSimSecond
+    // physical seconds of W-based transfer, so expected joules scale by that factor.
     private const float GameTickSeconds = 4f / 60f;
 
     // ------------------------------------------------------------------ gas node
@@ -55,7 +57,7 @@ namespace SolarWeb.Pneuma.Tests
       using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, tempK: 300f, pressureKpa: VacuumKpa))
       {
         float flux = RunFilm(manager, grid, pressureKpa: VacuumKpa);
-        Assert.Less(System.Math.Abs(flux), 0.01f, $"No gas, no film. Observed {flux:F5} J.");
+        Assert.Less(System.Math.Abs(flux), 0.01f * ThermalMath.PhysicalSecondsPerSimSecond, $"No gas, no film. Observed {flux:F5} J.");
       }
     }
 
@@ -66,9 +68,24 @@ namespace SolarWeb.Pneuma.Tests
       using (var manager = TestSimulationHelper.CreateTwoRegionSim(out grid, tempK: 300f, pressureKpa: AmbientKpa))
       {
         float flux = RunFilm(manager, grid, pressureKpa: AmbientKpa);
-        float expected = 50f * 100f * GameTickSeconds;
+        float expected = 50f * 100f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
         Assert.AreEqual(expected, flux, expected * 0.01f, "At one atmosphere the film carries h·A·ΔT.");
       }
+    }
+
+    [Test]
+    public void FilmGasFactor_ScalesWithMolarCp_AndMatchesAirAtStandardCp()
+    {
+      float airFactor = ThermalMath.FilmGasFactor(AmbientKpa, ThermalMath.StandardAirMolarCp);
+      Assert.AreEqual(ThermalMath.FilmPressureFactor(AmbientKpa), airFactor, 1e-4f,
+          "At standard air molar Cp, FilmGasFactor should match FilmPressureFactor.");
+
+      float highCpFactor = ThermalMath.FilmGasFactor(AmbientKpa, ThermalMath.StandardAirMolarCp * 1.5f);
+      float lowCpFactor = ThermalMath.FilmGasFactor(AmbientKpa, ThermalMath.StandardAirMolarCp * 0.7f);
+      Assert.Greater(highCpFactor, airFactor, "Higher molar Cp gas should carry more convective film heat.");
+      Assert.Less(lowCpFactor, airFactor, "Lower molar Cp gas should carry less convective film heat.");
+      Assert.AreEqual(0f, ThermalMath.FilmGasFactor(0f, ThermalMath.StandardAirMolarCp), 1e-6f,
+          "Vacuum must still have zero film factor.");
     }
 
     // ------------------------------------------------------------------ aggregation

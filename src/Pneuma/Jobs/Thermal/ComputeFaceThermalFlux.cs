@@ -37,14 +37,25 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> RegionVolumes;
+    [ReadOnly] public NativeArray<float> RegionJetStirringUMolPerS;
+    public int DynamicRegionPoolStart;
 
     /// <summary>
-    /// Under-relaxation applied to every face's flux so that summing a region's faces in the Jacobi
-    /// apply job cannot overshoot equilibrium. See the note at the end of Execute for why this is a
-    /// constant rather than a per-region face count. Raise toward 1 for snappier heat transfer,
-    /// lower it if regions start oscillating.
+    /// Under-relaxation for faces scheduled without region face lists (the dynamic faces), so that
+    /// summing a region's faces in the Jacobi apply job cannot overshoot equilibrium. Static faces
+    /// use the exact per-region stability factor instead (see StabilityFactor).
     /// </summary>
     private const float FaceRelaxation = 0.5f;
+
+    /// <summary>
+    /// Optional per-region face lists (static faces). When bound, each face's flux is scaled by the
+    /// stability factor of the stiffer of its two regions, so a region with many faces approaches
+    /// its neighbours without overshooting them however strong the exchange. Unbound (the dynamic
+    /// face path), the fixed <see cref="FaceRelaxation"/> applies instead.
+    /// </summary>
+    [ReadOnly] public NativeArray<int> RegionFaceOffsets;
+    [ReadOnly] public NativeArray<int> RegionFaceCounts;
+    [ReadOnly] public NativeArray<int> RegionFaceIndices;
 
     public float TimeStep;
     public int SentinelRegionIndex;
@@ -61,16 +72,76 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
     public void Execute(int fIdx)
     {
+      float g = Conductance(fIdx);
+      if (g <= 0f)
+      {
+        FaceThermalFlux[fIdx] = 0f;
+        return;
+      }
+
+      int iA = FaceRegionA[fIdx];
+      int iB = FaceRegionB[fIdx];
+      float tA = TemperatureK[iA];
+      float tB = TemperatureK[iB];
+      bool aIsSentinel = iA == SentinelRegionIndex;
+      bool bIsSentinel = iB == SentinelRegionIndex;
+
+      float flux = g * TimeStep * (tA - tB);
+
+      float capA = aIsSentinel ? 0f : Capacity(iA);
+      float capB = bIsSentinel ? 0f : Capacity(iB);
+      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+
+      if (RegionFaceOffsets.IsCreated)
+      {
+        // Stability across all of a region's faces at once. With S = G_r dt / C_r (G_r the region's
+        // total face conductance) the explicit update moves the region S of the way toward the
+        // conductance-weighted mean of its neighbours: exact and monotone while S <= 1, overshooting
+        // past it beyond. phi = min(1, 1/S) leaves stable regions untouched, so steady states (a
+        // source feeding a sink through the face) keep their true G, and stops a stiff region at
+        // that mean instead of past it. Both regions read this one stored value, so energy is
+        // conserved; the stiffer side governs.
+        float phi = math.min(StabilityFactor(iA, capA), StabilityFactor(iB, capB));
+        FaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux * phi, maxFlux);
+        return;
+      }
+
+      // No face lists (dynamic faces): the per-face clamp plus a fixed under-relaxation, since the
+      // apply job is Jacobi and sums a region's faces. A factor rather than a post-hoc clamp keeps
+      // the pairing that conserves energy.
+      FaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux) * FaceRelaxation;
+    }
+
+    private float Capacity(int r) => ThermalMath.GetRegionThermalCapacity(
+        (float)TotalUMoles[r], RegionVolumes[r], MixtureMolarCp[r], TemperatureK[r], condensedCapacity: CondensedJK(r));
+
+    /// <summary>(1 - e^-S) / S for S = (summed face conductance of the region) x dt / capacity; 1 for the sentinel.</summary>
+    private float StabilityFactor(int r, float cap)
+    {
+      if (r == SentinelRegionIndex || r < 0 || r >= DynamicRegionPoolStart || r >= RegionFaceOffsets.Length) return 1f;
+      if (cap <= 1e-6f) return 0f;
+      int off = RegionFaceOffsets[r];
+      int cnt = RegionFaceCounts[r];
+      float gSum = 0f;
+      for (int i = 0; i < cnt; i++)
+        gSum += Conductance(RegionFaceIndices[off + i]);
+      float sN = gSum * TimeStep / cap;
+      return sN <= 1f ? 1f : 1f / sN;
+    }
+
+    /// <summary>
+    /// Heat-exchange conductance of a face (J/K per simulated second, on the game-day clock): the
+    /// counterflow molar rate times the carrying gas's Cp. Zero for a face that cannot convect.
+    /// </summary>
+    private float Conductance(int fIdx)
+    {
       int iA = FaceRegionA[fIdx];
       int iB = FaceRegionB[fIdx];
 
       if (iA < 0 || iB < 0 || iA > SentinelRegionIndex || iB > SentinelRegionIndex
           || (iA == SentinelRegionIndex && iB == SentinelRegionIndex)
           || FaceGasPermeability[fIdx] <= 0f)
-      {
-        FaceThermalFlux[fIdx] = 0f;
-        return;
-      }
+        return 0f;
 
       float tA = TemperatureK[iA];
       float tB = TemperatureK[iB];
@@ -80,10 +151,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       // still spend a tick applying, and which can keep a region from ever settling. Symmetric, so no
       // energy is created or destroyed.
       if (math.abs(tA - tB) < ThermalMath.ThermalDeadbandK)
-      {
-        FaceThermalFlux[fIdx] = 0f;
-        return;
-      }
+        return 0f;
 
       int hot = (tA > tB) ? iA : iB;
 
@@ -100,38 +168,26 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       // convect like an open doorway.
       float openness = ThermalMath.CalculateFaceOpenness(FaceGasPermeability[fIdx], FaceSurfaceArea[fIdx]);
 
+      // Turbulent HVAC jet entrainment: active gas vents/pumps moving air in or out of a room
+      // region stir the surrounding room air (~4x their own molar flow) across wide-open interior
+      // room boundaries (>= 2.5 m², i.e. at least one full open tile, never 1 m² pipe/tank ports).
+      bool aIsSentinel = iA == SentinelRegionIndex;
+      bool bIsSentinel = iB == SentinelRegionIndex;
+      if (!aIsSentinel && !bIsSentinel && FaceFlowDirection[fIdx] == 0
+          && FaceSurfaceArea[fIdx] >= 2.5f && openness >= 0.5f && RegionJetStirringUMolPerS.IsCreated)
+      {
+        const float JetEntrainmentFactor = 4f;
+        float stirA = iA < DynamicRegionPoolStart ? RegionJetStirringUMolPerS[iA] : 0f;
+        float stirB = iB < DynamicRegionPoolStart ? RegionJetStirringUMolPerS[iB] : 0f;
+        forced = math.max(forced, (stirA + stirB) * JetEntrainmentFactor * openness);
+      }
+
       float exchangeUMoles = ThermalMath.CalculateConvectiveExchangeUMoles(
           tA, tB, FaceSurfaceArea[fIdx], (float)TotalUMoles[hot], hotVolume, forced, openness);
 
       // Cp of the gas actually doing the carrying, i.e. the warm side's mixture.
-      float flux = exchangeUMoles * 1e-6f * MixtureMolarCp[hot] * (tA - tB) * TimeStep;
-
-      bool aIsSentinel = iA == SentinelRegionIndex;
-      bool bIsSentinel = iB == SentinelRegionIndex;
-
-      float capA = aIsSentinel ? 0f
-        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], tA, condensedCapacity: CondensedJK(iA));
-      float capB = bIsSentinel ? 0f
-        : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB, condensedCapacity: CondensedJK(iB));
-
-      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
-      flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
-
-      // Under-relax the shared value.
-      //
-      // The clamp above bounds one face to a full equilibration, but ApplyRegionThermalFlux is Jacobi
-      // and sums a region's faces, so without some damping a region with k faces could move k times
-      // further than the gap to the most extreme thing it touches.
-      //
-      // Damping has to be applied here, to the one stored value, rather than to a region's summed
-      // total in the apply job. Conservation rests on the pairing: A loses exactly what B gains
-      // because both read this number. Clamping one region's total afterwards truncates its side only
-      // — the neighbour never learns and still applies the full amount, so energy is created or
-      // destroyed on every tick the clamp engages. That is why this is a factor and not a clamp.
-      //
-      // A fixed factor, NOT a per-region face-count divisor: dividing by how connected a room happens
-      // to be is not a physical quantity, and in practice it switched heat transfer off outright.
-      FaceThermalFlux[fIdx] = flux * FaceRelaxation;
+      // Heat transfer runs on the game-day clock (ThermalMath.PhysicalSecondsPerSimSecond).
+      return exchangeUMoles * 1e-6f * MixtureMolarCp[hot] * ThermalMath.PhysicalSecondsPerSimSecond;
     }
   }
 }

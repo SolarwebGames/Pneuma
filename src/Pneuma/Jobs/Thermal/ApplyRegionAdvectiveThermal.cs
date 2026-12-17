@@ -43,8 +43,11 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
+    [ReadOnly] public NativeArray<float> FaceMaxPumpPowerW;
 
     public NativeArray<float> TemperatureK;
+    /// <summary>Optional per-region rounding carry (RegionPhysicsBuffer.GasHeatCarryJ).</summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> GasHeatCarryJ;
 
     /// <summary>
     /// The region's shell (vessel wall, pipe metal, room structure): a pump's compression work goes in
@@ -66,10 +69,25 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [WriteOnly] public NativeArray<float> FlowWorkJoules;
     [WriteOnly] public NativeArray<float> PumpWorkJoules;
 
+    /// <summary>
+    /// Records, per region, the net inflow this job priced the gas at (beyond TotalUMoles), stamped
+    /// with <see cref="Stamp"/>, so ApplyDynamicAdvectiveThermal continues from the same count.
+    /// </summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> AdvectedNetUMoles;
+    [NativeDisableParallelForRestriction] public NativeArray<int> AdvectedNetStamp;
+    public int Stamp;
+
     public int GasCount;
     public int FaceStride;
     public int SentinelIndex;
     public float TimeStep;
+
+    private void RecordPricedNet(int simIdx, float net)
+    {
+      if (!AdvectedNetUMoles.IsCreated || !AdvectedNetStamp.IsCreated || simIdx >= AdvectedNetStamp.Length) return;
+      AdvectedNetUMoles[simIdx] = net;
+      AdvectedNetStamp[simIdx] = Stamp;
+    }
 
     public void Execute(int index)
     {
@@ -85,6 +103,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         if (AdvectiveEnthalpyJoules.IsCreated) AdvectiveEnthalpyJoules[simIdx] = 0f;
         if (FlowWorkJoules.IsCreated) FlowWorkJoules[simIdx] = 0f;
         if (PumpWorkJoules.IsCreated) PumpWorkJoules[simIdx] = 0f;
+        RecordPricedNet(simIdx, 0f);
         return;
       }
 
@@ -130,9 +149,10 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           bool pumpPushingIntoMe = (isRegionA && flowDir < 0) || (!isRegionA && flowDir > 0);
           if (pumpPushingIntoMe)
           {
+            float maxPowerW = FaceMaxPumpPowerW.IsCreated ? FaceMaxPumpPowerW[fIdx] : 0f;
             pumpJoules += ThermalMath.CalculatePumpWorkJ(
                 pSelf, PressureKpa[nbr], TemperatureKSnapshot[nbr],
-                inflowUMoles, FaceActivePumpRate[fIdx], TimeStep, FaceMaxPumpPressureKpa[fIdx]);
+                inflowUMoles, FaceActivePumpRate[fIdx], TimeStep, FaceMaxPumpPressureKpa[fIdx], maxPowerW);
           }
         }
 
@@ -146,6 +166,22 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       float netInflow = arrivingUMoles - departingUMoles;
       float flowWorkJoules = ThermalMath.CalculateFlowWorkJoules(
           netInflow, (float)TotalUMoles[simIdx], tSelf, MixtureMolarCp[simIdx]);
+
+      // Heat applied earlier this tick (convection, films) moved the gas from tSelf to its current
+      // temperature at the capacity of the gas held BEFORE transport. Dividing this step's heat by
+      // the capacity AFTER it re-prices that earlier change over the new mole count, creating
+      // Q * net / n joules. Q and the net flow share a sign wherever circulation swings tick to tick
+      // (a pumped loop, ±0.17 mol through a 20 mol pipe), so it never averaged out: the loop gained
+      // ~6% more than its pump's work. Charging the arriving or departing capacity at tSelf, the
+      // temperature the mixing and flow-work terms book it at, closes the balance exactly.
+      float tNow = TemperatureK[simIdx];
+      if (netInflow != 0f && tNow != tSelf)
+      {
+        float n = (float)TotalUMoles[simIdx];
+        float capBefore = ThermalMath.GetRegionThermalCapacity(n, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tNow, CondensedJK(simIdx));
+        float capAfter = ThermalMath.GetRegionThermalCapacity(math.max(0f, n + netInflow), RegionVolumes[simIdx], MixtureMolarCp[simIdx], tNow, CondensedJK(simIdx));
+        enthalpyJoules += (capAfter - capBefore) * (tSelf - tNow);
+      }
 
       if (pumpJoules != 0f && EnclosingTemperatureK.IsCreated && EnclosingThermalCapacity.IsCreated
           && ThermalMath.UsesShellNode(EnclosingThermalCapacity[simIdx], false))
@@ -161,12 +197,21 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       if (AdvectiveEnthalpyJoules.IsCreated) AdvectiveEnthalpyJoules[simIdx] = enthalpyJoules;
       if (FlowWorkJoules.IsCreated) FlowWorkJoules[simIdx] = flowWorkJoules;
       if (PumpWorkJoules.IsCreated) PumpWorkJoules[simIdx] = pumpJoules;
+      RecordPricedNet(simIdx, netInflow);
 
       float temp = TemperatureK[simIdx];
       // Divided by the capacity of the gas left after the step, which is what makes the balance
       // exact. See CalculateFlowWorkJoules.
-      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules,
-          arrivingUMoles - departingUMoles, condensedCapacity: CondensedJK(simIdx));
+      if (GasHeatCarryJ.IsCreated)
+      {
+        float carry = GasHeatCarryJ[simIdx];
+        ThermalMath.ApplyHeat(ref temp, ref carry, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules,
+            arrivingUMoles - departingUMoles, condensedCapacity: CondensedJK(simIdx));
+        GasHeatCarryJ[simIdx] = carry;
+      }
+      else
+        ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], advJoules,
+            arrivingUMoles - departingUMoles, condensedCapacity: CondensedJK(simIdx));
       TemperatureK[simIdx] = temp;
     }
   }

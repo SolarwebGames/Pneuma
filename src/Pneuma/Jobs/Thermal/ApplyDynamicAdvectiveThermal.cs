@@ -17,8 +17,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
   /// temperature reads so every face sees the same pre-tick state regardless of
   /// the order faces are processed.
   ///
-  /// Runs in two passes so that flow work is charged once per region against its NET flow,
-  /// matching <see cref="ApplyRegionAdvectiveThermal"/>. Charging it
+  /// Runs in two passes so that each region's heat, flow work included, is applied once against its
+  /// NET flow, matching <see cref="ApplyRegionAdvectiveThermal"/>. Charging flow work
   /// per outbound face instead over-cools any region that is merely being flushed — gas in on
   /// one face, out on the others, net mass change ~0 — because the term scales with absolute
   /// temperature (~293 K) while the advective warming it competes with scales only with the
@@ -37,7 +37,6 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
     [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
-    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<long>  TotalUMoles;
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> RegionVolumes;
@@ -47,11 +46,25 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
 
     public NativeArray<float> TemperatureK;
+    public NativeArray<float> EnclosingTemperatureK;
+    [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
+    /// <summary>Optional per-region rounding carry (RegionPhysicsBuffer.GasHeatCarryJ).</summary>
+    public NativeArray<float> GasHeatCarryJ;
+
+    /// <summary>
+    /// The net inflow ApplyRegionAdvectiveThermal already priced each region's gas at this tick
+    /// (valid where <see cref="AdvectedNetStamp"/> equals <see cref="Stamp"/>). A static region with
+    /// dynamic faces too continues from that count rather than from TotalUMoles.
+    /// </summary>
+    public NativeArray<float> AdvectedNetUMoles;
+    public NativeArray<int> AdvectedNetStamp;
+    public int Stamp;
 
     // Per-region mass-balance scratch, owned by DynamicRegionBuffer. Entered zeroed and left
-    // zeroed: pass 3 clears every slot it recorded in TouchedRegions.
+    // zeroed: pass 2 clears every slot it recorded in TouchedRegions.
     public NativeArray<float> ArrivingUMoles;
     public NativeArray<float> DepartingUMoles;
+    public NativeArray<float> PendingJoules;
     public NativeArray<byte> TouchedFlag;
     public NativeList<int> TouchedRegions;
 
@@ -61,10 +74,11 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     public int DynamicRegionPoolStart;
     public float TimeStep;
 
+    private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
+
     /// <summary>
-    /// Records a region as participating in this tick's dynamic-face mass balance, so pass 2
-    /// visits it exactly once. The sentinel is excluded: it is an infinite reservoir pinned to
-    /// ambient, so decompressing it is meaningless.
+    /// Records a region as participating in this tick's dynamic-face balance, so pass 2 visits it
+    /// exactly once. The sentinel is excluded: it is an infinite reservoir pinned to ambient.
     /// </summary>
     void Touch(int regionIdx)
     {
@@ -78,7 +92,11 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     {
       TouchedRegions.Clear();
 
-      // ── Pass 1: per-face heat transfer, plus per-region mass balance ────────────────
+      // ── Pass 1: per face, accumulate each region's mass balance and the heat it is owed ──
+      // Nothing is applied here. Applying per face divided each face's heat by a different
+      // capacity (the snapshot plus that one face's flow), none of them the gas the region ends the
+      // tick with, so a cell with gas in on one face and out on another created or destroyed energy
+      // on every tick it was flushed.
       for (int fIdx = 0; fIdx < FaceCount; fIdx++)
       {
         int iA = FaceRegionA[fIdx];
@@ -89,15 +107,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float totalHeatCapFlux = FaceTotalHeatCapFlux[fIdx];
         float totalUMolFlux = FaceTotalGasFlux[fIdx];
 
-        {
-
-
-
-        }
-
-        // Accumulate the mass balance before any early-out below. Faces venting to the sentinel
-        // count here even though no heat is applied to it — gas escaping to space is precisely
-        // the outflow that must chill the room it left.
+        // Faces venting to the sentinel count here even though no heat is applied to it — gas
+        // escaping to space is precisely the outflow that must chill the room it left.
         if (totalUMolFlux != 0f)
         {
           // Positive flux = A→B.
@@ -114,27 +125,33 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float pumpRate = FaceActivePumpRate[fIdx];
         sbyte flowDir = FaceFlowDirection[fIdx];
 
-        // Add pump work heating
         if (pumpRate > 0f && flowDir != 0)
         {
-            int dest = (flowDir > 0) ? iB : iA;
-            int src  = (flowDir > 0) ? iA : iB;
-            float direction = (flowDir > 0) ? 1.0f : -1.0f;
-            float inflowUMoles = totalUMolFlux * direction;
+          int dest = (flowDir > 0) ? iB : iA;
+          int src  = (flowDir > 0) ? iA : iB;
+          float direction = (flowDir > 0) ? 1.0f : -1.0f;
+          float inflowUMoles = totalUMolFlux * direction;
 
-            if (dest != SentinelRegionIndex && inflowUMoles > 1e-9f)
+          if (dest != SentinelRegionIndex && inflowUMoles > 1e-9f)
+          {
+            float pDest = PressureKpa[dest];
+            float pSrc  = (src != SentinelRegionIndex) ? PressureKpa[src] : pDest;
+            float tSrc  = (src != SentinelRegionIndex) ? TemperatureKSnapshot[src] : TemperatureKSnapshot[dest];
+
+            float pumpWorkJ = ThermalMath.CalculatePumpWorkJ(
+                pDest, pSrc, tSrc, inflowUMoles, pumpRate, TimeStep, FaceMaxPumpPressureKpa[fIdx]);
+
+            if (pumpWorkJ != 0f && EnclosingTemperatureK.IsCreated && EnclosingThermalCapacity.IsCreated
+                && ThermalMath.UsesShellNode(EnclosingThermalCapacity[dest], false))
             {
-                float pDest = PressureKpa[dest];
-                float pSrc  = (src != SentinelRegionIndex) ? PressureKpa[src] : pDest;
-                float tSrc  = (src != SentinelRegionIndex) ? TemperatureKSnapshot[src] : TemperatureKSnapshot[dest];
-
-                float pumpWorkJ = ThermalMath.CalculatePumpWorkJ(
-                    pDest, pSrc, tSrc, inflowUMoles, pumpRate, TimeStep, FaceMaxPumpPressureKpa[fIdx]);
-
-                float temp = TemperatureK[dest];
-                ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[dest], RegionVolumes[dest], MixtureMolarCp[dest], pumpWorkJ, inflowUMoles, condensedCapacity: CondensedJK(dest));
-                TemperatureK[dest] = temp;
+              EnclosingTemperatureK[dest] = math.max(1f, EnclosingTemperatureK[dest] + pumpWorkJ / EnclosingThermalCapacity[dest]);
             }
+            else if (pumpWorkJ != 0f)
+            {
+              PendingJoules[dest] += pumpWorkJ;
+              Touch(dest);
+            }
+          }
         }
 
         if (totalHeatCapFlux == 0f) continue;
@@ -145,53 +162,64 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         if (receiving == SentinelRegionIndex) continue;
 
-        float inflowFlux = math.abs(totalHeatCapFlux);
-        float movedUMoles = math.abs(totalUMolFlux);
-        float tNeighbor  = TemperatureKSnapshot[sending];
-        float tSelf      = TemperatureKSnapshot[receiving];
-        float advJoules  = ThermalMath.CalculateAdvectiveJoules(inflowFlux, tNeighbor, tSelf);
-
-        // Previously gated on advJoules > 0f. CalculateAdvectiveJoules already returns 0 for
-        // outflow, so that guard only stripped the negative case — cold gas arriving through a
-        // vent warmed nothing and cooled nothing, and dynamic faces disagreed with static ones
-        // about whether inflow can chill a region.
+        // Cold gas arriving chills as warm gas warms: signed, as the static job.
+        float advJoules = ThermalMath.CalculateAdvectiveJoules(
+            math.abs(totalHeatCapFlux), TemperatureKSnapshot[sending], TemperatureKSnapshot[receiving]);
         if (advJoules != 0f)
         {
-          float temp = TemperatureK[receiving];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[receiving], RegionVolumes[receiving], MixtureMolarCp[receiving], advJoules, movedUMoles, condensedCapacity: CondensedJK(receiving));
-          TemperatureK[receiving] = temp;
+          PendingJoules[receiving] += advJoules;
+          Touch(receiving);
         }
-
       }
 
-      // ── Pass 2: flow work, once per region against its NET flow ──
-      // A region with balanced in- and outflow is being flushed, not decompressed, so it earns
-      // nothing at all. Charging this per outbound face (as this job used to) multiplied the
-      // term by the region's face count and left flushed cells colder than the room they sit in.
-      //
-      // Signed and unguarded, matching ApplyRegionAdvectiveThermal: this is the R*T*dn term of the
-      // rigid-volume balance, complementary to the per-face enthalpy term rather than a duplicate of
-      // it. See CalculateFlowWorkJoules.
+      // ── Pass 2: apply each region's heat once, on one consistent capacity ──
+      // Flow work is charged against the NET flow (a flushed region is not decompressing; charging
+      // it per outbound face left flushed cells colder than their room). The heat goes onto the gas
+      // the region holds after BOTH kinds of face moved theirs: the static job priced its gas at
+      // TotalUMoles + its static net, and this pass continues from that count. Heat applied earlier
+      // this tick (convection, films) is re-priced over the moles this pass adds or removes at the
+      // snapshot temperature the mixing and flow-work terms book them at, as in the static job, so
+      // the region's energy closes exactly.
       for (int i = 0; i < TouchedRegions.Length; i++)
       {
         int reg = TouchedRegions[i];
 
-        float arriving = ArrivingUMoles[reg];
-        float netInflow = arriving - DepartingUMoles[reg];
-        float workJoules = ThermalMath.CalculateFlowWorkJoules(
-            netInflow, (float)TotalUMoles[reg], TemperatureKSnapshot[reg], MixtureMolarCp[reg]);
-        if (workJoules != 0f)
+        float nBase = (float)TotalUMoles[reg];
+        bool pricedByStatic = AdvectedNetStamp.IsCreated && reg < AdvectedNetStamp.Length && AdvectedNetStamp[reg] == Stamp;
+        if (pricedByStatic) nBase = math.max(0f, nBase + AdvectedNetUMoles[reg]);
+
+        float netInflow = ArrivingUMoles[reg] - DepartingUMoles[reg];
+        float tSelf = TemperatureKSnapshot[reg];
+        float joules = PendingJoules[reg]
+                     + ThermalMath.CalculateFlowWorkJoules(netInflow, nBase, tSelf, MixtureMolarCp[reg]);
+
+        float temp = TemperatureK[reg];
+        if (netInflow != 0f && temp != tSelf)
         {
-          float tempSrc = TemperatureK[reg];
-          // As in the static job: divide by the capacity of the gas left after the step.
-          ThermalMath.ApplyHeat(ref tempSrc, (float)TotalUMoles[reg], RegionVolumes[reg], MixtureMolarCp[reg], workJoules,
-              netInflow, condensedCapacity: CondensedJK(reg));
-          TemperatureK[reg] = tempSrc;
+          float capBefore = ThermalMath.GetRegionThermalCapacity(nBase, RegionVolumes[reg], MixtureMolarCp[reg], temp, CondensedJK(reg));
+          float capAfter = ThermalMath.GetRegionThermalCapacity(math.max(0f, nBase + netInflow), RegionVolumes[reg], MixtureMolarCp[reg], temp, CondensedJK(reg));
+          joules += (capAfter - capBefore) * (tSelf - temp);
+        }
+
+        if (joules != 0f || netInflow != 0f)
+        {
+          if (GasHeatCarryJ.IsCreated && reg < GasHeatCarryJ.Length)
+          {
+            float carry = GasHeatCarryJ[reg];
+            ThermalMath.ApplyHeat(ref temp, ref carry, nBase, RegionVolumes[reg], MixtureMolarCp[reg], joules,
+                netInflow, condensedCapacity: CondensedJK(reg));
+            GasHeatCarryJ[reg] = carry;
+          }
+          else
+            ThermalMath.ApplyHeat(ref temp, nBase, RegionVolumes[reg], MixtureMolarCp[reg], joules,
+                netInflow, condensedCapacity: CondensedJK(reg));
+          TemperatureK[reg] = temp;
         }
 
         // Leave the scratch zeroed for the next tick.
         ArrivingUMoles[reg] = 0f;
         DepartingUMoles[reg] = 0f;
+        PendingJoules[reg] = 0f;
         TouchedFlag[reg] = 0;
       }
 

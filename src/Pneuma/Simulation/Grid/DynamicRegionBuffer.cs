@@ -28,6 +28,8 @@ namespace SolarWeb.Pneuma.Grid
     // accumulates here in a first pass, then walks AdvTouchedRegions and zeroes what it used, so
     // the cost stays proportional to the faces actually present rather than the region count.
     public NativeArray<float> AdvArrivingUMoles;
+    /// <summary>Heat (J) a region's dynamic faces owe its gas this tick: mixing and pump work, applied once in pass 2.</summary>
+    public NativeArray<float> AdvPendingJoules;
     public NativeArray<float> AdvDepartingUMoles;
     public NativeArray<byte> AdvTouchedFlag;
     public NativeList<int> AdvTouchedRegions;
@@ -49,6 +51,7 @@ namespace SolarWeb.Pneuma.Grid
       // Indexed by region index (static regions, the dynamic pool and the sentinel all share the
       // region stride), so a dynamic face touching a static parent accumulates into the same space.
       AdvArrivingUMoles = new NativeArray<float>(regionStride, Allocator.Persistent);
+      AdvPendingJoules = new NativeArray<float>(regionStride, Allocator.Persistent);
       AdvDepartingUMoles = new NativeArray<float>(regionStride, Allocator.Persistent);
       AdvTouchedFlag = new NativeArray<byte>(regionStride, Allocator.Persistent);
       AdvTouchedRegions = new NativeList<int>(regionStride, Allocator.Persistent);
@@ -72,6 +75,7 @@ namespace SolarWeb.Pneuma.Grid
       if (PendingSplitWorldIndices.IsCreated) PendingSplitWorldIndices.Dispose();
 
       if (AdvArrivingUMoles.IsCreated) AdvArrivingUMoles.Dispose();
+      if (AdvPendingJoules.IsCreated) AdvPendingJoules.Dispose();
       if (AdvDepartingUMoles.IsCreated) AdvDepartingUMoles.Dispose();
       if (AdvTouchedFlag.IsCreated) AdvTouchedFlag.Dispose();
       if (AdvTouchedRegions.IsCreated) AdvTouchedRegions.Dispose();

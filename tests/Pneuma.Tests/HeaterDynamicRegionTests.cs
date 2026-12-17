@@ -22,7 +22,7 @@ namespace SolarWeb.Pneuma.Tests
     {
       using var manager = CreateSingleRoomSim(width: 5, height: 5, lowVolCellIdx: 13, out var grid);
 
-      manager.HeatInjector = (regIdx, energyGameTicks, _) =>
+      manager.HeatInjector = (_, regIdx, energyGameTicks, _) =>
       {
         float joules = energyGameTicks * 3000f;
         float t = grid.RegionPhysicsBuffer.TemperatureK[regIdx];
@@ -72,6 +72,103 @@ namespace SolarWeb.Pneuma.Tests
 
       Assert.AreEqual(initialMoles, SumLiveMoles(grid), "Moles must be conserved after cooling & absorption.");
       Assert.AreEqual(initialVolume, SumLiveVolume(grid), 1e-3f, "Volume must be conserved after cooling & absorption.");
+    }
+
+    /// <summary>
+    /// A split cell takes its share of the room's liquid, and absorbing it hands that liquid back:
+    /// region-graph changes used to move only gas, so a flood lost its water at every absorbed cell.
+    /// </summary>
+    [Test]
+    public void SplitAndAbsorb_ConserveLiquid()
+    {
+      using var manager = CreateSingleRoomSim(width: 4, height: 4, lowVolCellIdx: -1, out var grid);
+      const long poured = 400_000_000L; // 400 mol, liquid row of gas 0
+      grid.LiquidComposition.uMoles[grid.GetRegionUMoleIndex(0, 0)] = poured;
+
+      // This fixture leaves per-cell volumes unset; a split takes the cell's share by volume.
+      grid.WorldPhysicsBuffer.CellVolumes[5] = 2.5f;
+      grid.WorldPhysicsBuffer.CellVolumes[6] = 2.5f;
+      manager.EnqueueSplit(5);
+      manager.EnqueueSplit(6);
+      manager.RegionGraphMutator.ProcessQueue();
+
+      int dyn = grid.GridLookups.WorldToRegionIndex[5];
+      Assert.GreaterOrEqual(dyn, grid.DynamicRegionPoolStart, "Precondition: the cell split off");
+      Assert.Greater(grid.LiquidComposition.uMoles[grid.GetRegionUMoleIndex(0, dyn)], 0L,
+          "The split cell carries its share of the liquid");
+      Assert.AreEqual(poured, SumLiveLiquid(grid), "Splitting moves liquid, never makes or loses it");
+
+      manager.AbsorbAllDynamicRegions();
+      Assert.AreEqual(poured, grid.LiquidComposition.uMoles[grid.GetRegionUMoleIndex(0, 0)],
+          "Absorbing hands every micromole back to the room");
+      for (int r = grid.DynamicRegionPoolStart; r < grid.SentinelRegionIndex; r++)
+        Assert.AreEqual(0L, grid.LiquidComposition.uMoles[grid.GetRegionUMoleIndex(0, r)], $"Freed slot {r} must be dry");
+    }
+
+    /// <summary>
+    /// Gas crossing dynamic faces moves energy but never makes it. A sealed room with three split
+    /// cells, one hot and one over-pressured, sloshes gas and heat between them and the room; the
+    /// room's total internal energy must not change. Dynamic faces used to apply each face's heat
+    /// on its own capacity (the snapshot plus that face's flow), none of them the gas the cell ends
+    /// the tick with, and never re-priced the heat convection had already put in.
+    /// </summary>
+    [Test]
+    public void DynamicFaces_ConserveEnergy()
+    {
+      using var manager = CreateSingleRoomSim(width: 5, height: 5, lowVolCellIdx: -1, out var grid);
+      // This fixture leaves per-cell volumes unset; every cell that splits needs its own.
+      for (int c = 0; c < 25; c++) grid.WorldPhysicsBuffer.CellVolumes[c] = 2.5f;
+      foreach (int c in new[] { 6, 7, 8 })
+        manager.EnqueueSplit(c);
+      manager.RegionGraphMutator.ProcessQueue();
+
+      int hot = grid.GridLookups.WorldToRegionIndex[6];
+      int dense = grid.GridLookups.WorldToRegionIndex[8];
+      Assert.GreaterOrEqual(hot, grid.DynamicRegionPoolStart, "Precondition: the cells split off");
+      Assert.GreaterOrEqual(dense, grid.DynamicRegionPoolStart, "Precondition: the cells split off");
+
+      grid.RegionPhysicsBuffer.TemperatureK[hot] += 60f;
+      for (int g = 0; g < grid.GasCount; g++)
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(g, dense)] *= 3;
+      for (int r = 0; r < grid.LiveRegionEnd; r++) grid.RecalculateRegionPressure(r);
+
+      double before = LiveEnergy(grid);
+      for (int i = 0; i < 120; i++)
+        manager.Tick(GameTickSeconds, elapsedTicks: 4);
+      double drift = LiveEnergy(grid) - before;
+
+      Assert.Less(System.Math.Abs(drift), 200.0,
+          $"A sealed room's energy must not change as gas crosses its dynamic faces; it drifted {drift:F0} J " +
+          $"(the hot cell's excess alone is ~{60.0 * 2.5 / 0.0224 * 20.9 / 1000:F0} kJ).");
+    }
+
+
+    /// <summary>Internal energy of every live region: gas (per-species Cv), the vacuum floor, shell and internal mass.</summary>
+    private static double LiveEnergy(AtmosphereGrid grid)
+    {
+      double[] cv = { 20.8, 21.1 };
+      var p = grid.RegionPhysicsBuffer;
+      double e = 0;
+      for (int r = 0; r < grid.LiveRegionEnd; r++)
+      {
+        if (r >= grid.DynamicRegionPoolStart && grid.DynamicRegions.Parent[r - grid.DynamicRegionPoolStart] < 0)
+          continue;
+        double cap = p.RegionVolumes[r] / 2.5 * ThermalMath.VacuumCapacityPerCellJK;
+        for (int g = 0; g < grid.GasCount; g++)
+          cap += grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(g, r)] * 1e-6 * cv[g];
+        e += cap * p.TemperatureK[r];
+        e += p.EnclosingThermalCapacity[r] * p.EnclosingTemperatureK[r];
+        e += p.InternalMassThermalCapacity[r] * p.InternalMassTemperatureK[r];
+      }
+      return e;
+    }
+
+    private static long SumLiveLiquid(AtmosphereGrid grid)
+    {
+      long sum = 0;
+      for (int r = 0; r < grid.LiveRegionEnd; r++)
+        sum += grid.LiquidComposition.uMoles[grid.GetRegionUMoleIndex(0, r)];
+      return sum;
     }
 
     [TestCase(true)]

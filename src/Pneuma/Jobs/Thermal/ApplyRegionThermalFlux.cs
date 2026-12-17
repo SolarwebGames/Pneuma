@@ -26,6 +26,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
     public NativeArray<float> TemperatureK;
+    /// <summary>Optional per-region rounding carry (RegionPhysicsBuffer.GasHeatCarryJ).</summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> GasHeatCarryJ;
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
     public int SentinelIndex;
 
@@ -57,7 +59,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       // tick, so rooms had their gains truncated while their losses to space went through in full and
       // drifted below ambient. Any limit belongs on the shared value in the compute job.
       float temp = TemperatureK[simIdx];
-      ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], totalJoulesNet, condensedCapacity: CondensedJK(simIdx));
+      if (GasHeatCarryJ.IsCreated)
+      {
+        float carry = GasHeatCarryJ[simIdx];
+        ThermalMath.ApplyHeat(ref temp, ref carry, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], totalJoulesNet, condensedCapacity: CondensedJK(simIdx));
+        GasHeatCarryJ[simIdx] = carry;
+      }
+      else
+        ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], totalJoulesNet, condensedCapacity: CondensedJK(simIdx));
       TemperatureK[simIdx] = temp;
     }
   }

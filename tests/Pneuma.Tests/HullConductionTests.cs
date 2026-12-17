@@ -26,6 +26,8 @@ namespace SolarWeb.Pneuma.Tests
 
     private const float AmbientKpa = 101.325f;
     private const float VacuumKpa = 0.0001f;
+    // Heat flows on the game clock: one sim second carries ThermalMath.PhysicalSecondsPerSimSecond
+    // physical seconds of W-based transfer, so expected joules scale by that factor.
     private const float GameTickSeconds = 4f / 60f;
 
     /// <summary>Solid conductance of the test face, W/K.</summary>
@@ -49,7 +51,7 @@ namespace SolarWeb.Pneuma.Tests
         float flux = RunSolidFace(manager, grid, RegionA, sentinel, ThermalMath.RoofFaceType,
                                   tA: 400f, tB: 100f, sentinelKpa: VacuumKpa);
 
-        float unthrottled = FaceConductance * 300f * GameTickSeconds;
+        float unthrottled = FaceConductance * 300f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
         Assert.Less(System.Math.Abs(flux), unthrottled * 1e-4f,
             $"A roof facing vacuum must not conduct into it. Observed {flux:F5} J against an unthrottled {unthrottled:F1} J.");
       }
@@ -68,7 +70,7 @@ namespace SolarWeb.Pneuma.Tests
 
         float film = ThermalMath.OutdoorFilmCoefficientWm2K * FaceArea;
         float series = FaceConductance * film / (FaceConductance + film);
-        float expected = series * 300f * GameTickSeconds;
+        float expected = series * 300f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
 
         Assert.AreEqual(expected, flux, expected * 0.01f,
             "A roof facing a full atmosphere conducts through its solid and the outdoor film in series.");
@@ -86,7 +88,7 @@ namespace SolarWeb.Pneuma.Tests
         float flux = RunSolidFace(manager, grid, RegionA, sentinel, ThermalMath.FloorFaceType,
                                   tA: 400f, tB: 100f, sentinelKpa: VacuumKpa);
 
-        float expected = FaceConductance * 300f * GameTickSeconds;
+        float expected = FaceConductance * 300f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
         Assert.AreEqual(expected, flux, expected * 0.01f,
             "A floor against a vacuum sentinel keeps its terrain conduction.");
       }
@@ -104,7 +106,7 @@ namespace SolarWeb.Pneuma.Tests
         float flux = RunSolidFace(manager, grid, RegionA, RegionB, 0,
                                   tA: 400f, tB: 300f, sentinelKpa: AmbientKpa, shellOnB: true);
 
-        float expected = FaceConductance * 100f * GameTickSeconds;
+        float expected = FaceConductance * 100f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
         Assert.AreEqual(expected, flux, expected * 0.01f,
             "Conduction between two rooms' shells is the wall's solid conductance.");
       }
@@ -127,7 +129,7 @@ namespace SolarWeb.Pneuma.Tests
         float flux = RunSolidFace(manager, grid, RegionA, RegionB, ThermalMath.VesselFaceType,
                                   tA: 400f, tB: 300f, sentinelKpa: AmbientKpa);
 
-        float expected = FaceConductance * 100f * GameTickSeconds;
+        float expected = FaceConductance * 100f * GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
         Assert.AreEqual(expected, flux, expected * 0.01f,
             $"A vessel wall exchanges with the room's gas (ΔT 100 K), not its shell (ΔT 50 K). Observed {flux:F1} J.");
       }

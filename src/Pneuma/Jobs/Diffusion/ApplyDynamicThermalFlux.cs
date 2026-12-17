@@ -117,7 +117,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float radiative = FaceRadiativeFlux[fIdx];
         if (solid == 0f && radiative == 0f) continue;
 
-        bool vessel = FaceType[fIdx] == ThermalMath.VesselFaceType;
+        bool vessel = ThermalMath.IsVesselFace(FaceType[fIdx]);
 
         ApplyToSide(iA, -solid, -radiative, false);
         ApplyToSide(iB, solid, radiative, vessel);

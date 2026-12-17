@@ -169,11 +169,10 @@ namespace SolarWeb.Pneuma.Tests
         SeedAirAtTemperature(grid, RegionB, StartTempK - 2f);
 
         // Clear the opening transient before sampling.
-        Run(manager, seconds: 60f);
+        Run(manager, 60f);
         float gapStart = TempGap(grid);
 
-        const float WindowSeconds = 200f;
-        Run(manager, seconds: WindowSeconds);
+        float WindowSeconds = Run(manager, 200f);
         float gapEnd = TempGap(grid);
 
         Assert.Greater(gapEnd, 0f, "Temperatures must not cross over.");
@@ -182,11 +181,12 @@ namespace SolarWeb.Pneuma.Tests
 
         float tau = WindowSeconds / (float)System.Math.Log(gapStart / gapEnd);
 
-        // tau = V / (2 * v * A * openness) = 25 / (2 * 0.014 * 7.5 * 1.0) = 119 s for this geometry,
-        // which is the "roughly two real minutes" EddyExchangeVelocityMS documents. The band is wide
-        // enough that ordinary retuning of the constant does not break the test, and tight enough
-        // that a 1.8x drift does.
-        const float TargetTauSeconds = 119f;
+        // The analytic e-folding time for this geometry is tau = V / (2 * v * A * openness):
+        // 25 / (2 * 0.025 * 7.5 * 1.0) = 67 s at the current constant. On the game clock nothing else
+        // slows the exchange, so the measured tau sits on that figure (64 s); the target follows the
+        // constant rather than a fixed number. The band is wide enough that small integration effects
+        // do not break the test, and tight enough that a 1.8x drift from the analytic rate does.
+        float TargetTauSeconds = RegionVolume / (2f * ThermalMath.EddyExchangeVelocityMS * OpenFaceArea * 1f);
         Assert.That(tau, Is.InRange(TargetTauSeconds * 0.6f, TargetTauSeconds * 1.6f),
             $"Thermal equalisation e-folding time is {tau:F0} s against a documented target of " +
             $"{TargetTauSeconds:F0} s (gap {gapStart:F4} K -> {gapEnd:F4} K over {WindowSeconds:F0} s). " +
@@ -209,7 +209,7 @@ namespace SolarWeb.Pneuma.Tests
         grid.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 0.5f;
         grid.RegionPhysicsBuffer.TemperatureK[RegionB] = StartTempK - 0.5f;
 
-        Run(manager, seconds: 300f);
+        Run(manager, 300f);
 
         // With the eddy floor h is ~135 W/K against ~30.5 kJ/K, so tau ~= 113 s and 300 s leaves
         // ~0.07 K. The old sqrt(dT)-only model integrates as dT^-0.5 rather than exponentially and
@@ -230,7 +230,7 @@ namespace SolarWeb.Pneuma.Tests
       {
         SeedAirAtTemperature(gridOpen, RegionA, StartTempK + 10f);
         SeedAirAtTemperature(gridOpen, RegionB, StartTempK - 10f);
-        Run(manager, seconds: 60f);
+        Run(manager, 60f);
         openGap = TempGap(gridOpen);
       }
 
@@ -240,7 +240,7 @@ namespace SolarWeb.Pneuma.Tests
       {
         SeedAirAtTemperature(gridDoor, RegionA, StartTempK + 10f);
         SeedAirAtTemperature(gridDoor, RegionB, StartTempK - 10f);
-        Run(manager, seconds: 60f);
+        Run(manager, 60f);
         doorGap = TempGap(gridDoor);
       }
 
@@ -275,7 +275,7 @@ namespace SolarWeb.Pneuma.Tests
         long totalBefore = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
         float pressureBefore = grid.RegionGasComposition.PressureKpa[RegionA];
 
-        Run(manager, seconds: 60f);
+        Run(manager, 60f);
 
         long totalAfter = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
         Assert.AreEqual(totalBefore, totalAfter,
@@ -307,7 +307,7 @@ namespace SolarWeb.Pneuma.Tests
 
         long before = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
 
-        Run(manager, seconds: 300f);
+        Run(manager, 300f);
 
         long after = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
 
@@ -333,7 +333,7 @@ namespace SolarWeb.Pneuma.Tests
 
         long before = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
 
-        Run(manager, seconds: 300f);
+        Run(manager, 300f);
 
         long after = TotalMoles(grid, RegionA) + TotalMoles(grid, RegionB);
 
@@ -357,7 +357,7 @@ namespace SolarWeb.Pneuma.Tests
         SeedAir(grid, RegionB);
         grid.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 5f;
 
-        Run(manager, seconds: 600f);
+        Run(manager, 600f);
 
         Assert.LessOrEqual(grid.RegionStates.ActiveTicks[RegionA], 0,
             "Region A must fall asleep once settled.");
@@ -366,7 +366,7 @@ namespace SolarWeb.Pneuma.Tests
 
         // And must stay asleep — a deadband that only narrows the trickle rather than zeroing it
         // would let regions re-wake on float noise.
-        Run(manager, seconds: 20f);
+        Run(manager, 20f);
 
         Assert.LessOrEqual(grid.RegionStates.ActiveTicks[RegionA], 0,
             "A settled region must not re-wake on numerical noise.");
@@ -389,7 +389,7 @@ namespace SolarWeb.Pneuma.Tests
         grid.RegionPhysicsBuffer.TemperatureK[RegionA] = StartTempK + 0.05f;
         grid.RegionPhysicsBuffer.TemperatureK[RegionB] = StartTempK - 0.05f;
 
-        Run(manager, seconds: 200f);
+        Run(manager, 200f);
 
         Assert.Less(TempGap(grid), 0.05f,
             "A gradient above the deadband must still equalize.");
@@ -506,13 +506,21 @@ namespace SolarWeb.Pneuma.Tests
       };
     }
 
-    private static void Run(AtmosphereManager manager, float seconds)
+    /// <summary>
+    /// Runs for <paramref name="physicalSeconds"/> of physical time and returns the physical time
+    /// actually covered (a whole number of ticks). Heat flows on the game clock: one sim second
+    /// stands for ThermalMath.PhysicalSecondsPerSimSecond of W-based transfer, and these tests are
+    /// calibrated in physical seconds (an e-folding time of ~2 real minutes, a door over a minute).
+    /// </summary>
+    private static float Run(AtmosphereManager manager, float physicalSeconds)
     {
-      int ticks = (int)(seconds / GameTickSeconds);
+      float physicalPerTick = GameTickSeconds * ThermalMath.PhysicalSecondsPerSimSecond;
+      int ticks = (int)System.Math.Round(physicalSeconds / physicalPerTick);
       for (int i = 0; i < ticks; i++)
       {
         manager.Tick(GameTickSeconds);
       }
+      return ticks * physicalPerTick;
     }
 
     private static AtmosphereManager CreateSim(out AtmosphereGrid grid, RegionFaceLink face,

@@ -65,7 +65,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       float tA4 = tA * tA * tA * tA;
       float tB4 = tB * tB * tB * tB;
-      float flux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep;
+      // Heat transfer runs on the game-day clock (ThermalMath.PhysicalSecondsPerSimSecond).
+      float flux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
 
       bool aIsSentinel = iA == SentinelRegionIndex;
       bool bIsSentinel = iB == SentinelRegionIndex;

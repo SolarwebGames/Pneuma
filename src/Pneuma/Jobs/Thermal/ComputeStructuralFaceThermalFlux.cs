@@ -36,6 +36,11 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
     public float TimeStep;
     public int SentinelRegionIndex;
+    /// <summary>
+    /// Radiative sink temperature (K) for outdoor <see cref="ThermalMath.RadiatorFaceType"/> faces
+    /// when &gt; 0. When &lt;= 0, radiator faces use <c>TemperatureK[SentinelRegionIndex]</c>.
+    /// </summary>
+    public float RadiatorSkyTemperatureK;
 
     [WriteOnly] public NativeArray<float> EnclosingFaceThermalFlux;
     [WriteOnly] public NativeArray<float> FaceRadiativeFlux;
@@ -60,14 +65,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       float conductance = FaceThermalConductivity[fIdx];
       byte faceType = FaceType[fIdx];
-      bool vessel = faceType == ThermalMath.VesselFaceType;
+      bool vessel = ThermalMath.IsVesselFace(faceType);
       bool aIsSentinel = iA == SentinelRegionIndex;
       bool bIsSentinel = iB == SentinelRegionIndex;
 
       if (conductance > 0f)
       {
         if (vessel)
-          conductance *= ThermalMath.FilmPressureFactor(RegionPressureKpa[iB]);
+          conductance *= ThermalMath.FilmGasFactor(RegionPressureKpa[iB], MixtureMolarCp[iB]);
         else if (aIsSentinel || bIsSentinel)
           conductance = ThermalMath.OutdoorBoundaryConductance(
               conductance, area, RegionPressureKpa[SentinelRegionIndex], faceType);
@@ -84,6 +89,15 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       ResolveNode(iA, false, out float tA, out float capA);
       ResolveNode(iB, vessel && solidActive, out float tB, out float capB);
 
+      // On vacuum orbital maps, station floors (underside) face the planet/space rather than
+      // direct sunlight, so both their conductive and radiative sink is the shaded sky.
+      bool shadedFloor = faceType == ThermalMath.FloorFaceType && RadiatorSkyTemperatureK > 0f;
+      if (shadedFloor)
+      {
+        if (aIsSentinel) tA = RadiatorSkyTemperatureK;
+        if (bIsSentinel) tB = RadiatorSkyTemperatureK;
+      }
+
       if (solidActive)
       {
         float dT = tA - tB;
@@ -93,7 +107,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         }
         else
         {
-          float flux = conductance * dT * TimeStep;
+          // Heat transfer runs on the game-day clock (ThermalMath.PhysicalSecondsPerSimSecond).
+          float flux = conductance * dT * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
           float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(dT, capA, capB, aIsSentinel, bIsSentinel);
           EnclosingFaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
         }
@@ -115,10 +130,12 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           float radCapB = capB;
           if (vessel && solidActive)
             ResolveNode(iB, false, out radTB, out radCapB);
+          if ((faceType == ThermalMath.RadiatorFaceType || shadedFloor) && bIsSentinel && RadiatorSkyTemperatureK > 0f)
+            radTB = RadiatorSkyTemperatureK;
 
           float tA4 = tA * tA * tA * tA;
           float tB4 = radTB * radTB * radTB * radTB;
-          float radFlux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep;
+          float radFlux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
           float maxRadFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - radTB, capA, radCapB, aIsSentinel, bIsSentinel);
           FaceRadiativeFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(radFlux, maxRadFlux);
         }

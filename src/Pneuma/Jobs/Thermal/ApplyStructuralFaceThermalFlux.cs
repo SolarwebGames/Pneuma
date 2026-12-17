@@ -37,6 +37,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
     public NativeArray<float> EnclosingTemperatureK;
     public NativeArray<float> TemperatureK;
+    /// <summary>Optional per-region rounding carry (RegionPhysicsBuffer.GasHeatCarryJ).</summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> GasHeatCarryJ;
 
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
     public int SentinelIndex;
@@ -64,7 +66,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float solid = EnclosingFaceThermalFlux[fIdx] * direction;
         float radiative = FaceRadiativeFlux[fIdx] * direction;
 
-        bool airSide = !isA && FaceType[fIdx] == ThermalMath.VesselFaceType;
+        bool airSide = !isA && ThermalMath.IsVesselFace(FaceType[fIdx]);
         if (ThermalMath.UsesShellNode(shellCapacity, airSide)) shellJoules += solid;
         else gasJoules += solid;
 
@@ -82,7 +84,14 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       if (gasJoules != 0f)
       {
         float gasTemp = TemperatureK[simIdx];
-        ThermalMath.ApplyHeat(ref gasTemp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], gasJoules, condensedCapacity: CondensedJK(simIdx));
+        if (GasHeatCarryJ.IsCreated)
+        {
+          float carry = GasHeatCarryJ[simIdx];
+          ThermalMath.ApplyHeat(ref gasTemp, ref carry, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], gasJoules, condensedCapacity: CondensedJK(simIdx));
+          GasHeatCarryJ[simIdx] = carry;
+        }
+        else
+          ThermalMath.ApplyHeat(ref gasTemp, (float)TotalUMoles[simIdx], RegionVolumes[simIdx], MixtureMolarCp[simIdx], gasJoules, condensedCapacity: CondensedJK(simIdx));
         TemperatureK[simIdx] = gasTemp;
       }
     }

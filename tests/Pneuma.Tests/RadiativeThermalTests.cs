@@ -15,6 +15,7 @@ namespace SolarWeb.Pneuma.Tests
     /// matches the Space environment def, which is the case these tests are actually about.
     /// </summary>
     private const float VacuumKpa = 0.0001f;
+    // Heat flows on the game clock: expected joules carry ThermalMath.PhysicalSecondsPerSimSecond.
     private const float TimeStep = 0.0666667f;
     private const float StefanBoltzmann = 5.670374419e-8f;
 
@@ -41,7 +42,7 @@ namespace SolarWeb.Pneuma.Tests
         manager.RegionDiffusion.DoSolidThermalFlux(TimeStep).Complete();
 
         float radFlux = grid.RegionFaceBuffer.FaceRadiativeFlux[0];
-        float expected = StefanBoltzmann * 4f * (Pow4(400f) - Pow4(2.7f)) * TimeStep;
+        float expected = StefanBoltzmann * 4f * (Pow4(400f) - Pow4(2.7f)) * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
 
         Assert.AreEqual(expected, radFlux, expected * 0.01f, "Radiative flux must follow the shell temperature.");
         Assert.AreEqual(250f, phys.TemperatureK[regA], "Radiation must not touch the gas while the region has a shell.");
