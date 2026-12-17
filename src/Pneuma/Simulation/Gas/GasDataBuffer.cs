@@ -37,6 +37,9 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity;
     /// <summary>Liquid molar volume (m^3/mol). See LiquidMath.LiquidMolarVolume.</summary>
     [ReadOnly] public NativeArray<float> LiquidMolarVolume;
+
+    /// <summary>Solid molar volume (m^3/mol). See LiquidMath.SolidMolarVolume.</summary>
+    [ReadOnly] public NativeArray<float> SolidMolarVolume;
     /// <summary>Enthalpy of fusion, J/mol; 0 = not modelled. See GasProperties.EnthalpyOfFusion_Jmol.</summary>
     [ReadOnly] public NativeArray<float> EnthalpyOfFusion;
     /// <summary>Solubility, mol per kg of solvent; nonzero marks a solute. See GasProperties.SolubilityMolPerKgSolvent.</summary>
@@ -63,6 +66,10 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> AntoineA;
     [ReadOnly] public NativeArray<float> AntoineB;
     [ReadOnly] public NativeArray<float> AntoineC;
+    /// <summary>Temperature [K] at which the latent heat of vaporization is AntoineB·R·ln10.</summary>
+    [ReadOnly] public NativeArray<float> VaporLatentReferenceK;
+    /// <summary>Critical temperature [K]; above it the species cannot be liquid. 0 = no limit.</summary>
+    [ReadOnly] public NativeArray<float> CriticalTemperatureK;
 
     // Derived / precomputed helpers
     /// <summary>MolarMass * 1e-6f — eliminates per-element scaling in the sync inner loop.</summary>

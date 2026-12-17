@@ -78,8 +78,13 @@ public static class GasPhysicsAnalyzer
     props.MolarMass = totalMass;
     props.MeanElectronegativity = totalElectronegativity / totalAtoms;
 
-    if (props.MeltingPoint_K <= 0f)
-      props.MeltingPoint_K = totalMeltingPoint / totalAtoms;
+    // A monatomic gas melts where its element does. A molecule's melting point has nothing to do with
+    // its atoms' (averaged, CO2 came out near 1300 K and froze in any room), so an undeclared one
+    // stays 0: no solid phase.
+    if (props.MeltingPoint_K <= 0f && totalAtoms == 1)
+      props.MeltingPoint_K = totalMeltingPoint;
+
+    DerivePhaseCurves(ref props);
 
     // Enthalpy Of Combustion
     if (props.EnthalpyOfCombustion_Jmol <= 0f)
@@ -114,7 +119,11 @@ public static class GasPhysicsAnalyzer
       };
     }
 
-    if (props.OxidizingPotency <= 0f)
+    // Only an element in its free form (O2, O3, F2, Cl2...) is an oxidizer by its atoms. Oxygen or
+    // halogen already bound in a compound has done its oxidizing: counted by atom, CO2 came out as
+    // strong an oxidizer as O2, water half as strong and freon three times, so methane burned in
+    // Ketha's CO2 and nitrogen. A compound that does oxidize (N2O) declares its potency.
+    if (props.OxidizingPotency <= 0f && components.Count == 1)
     {
       float potency = 0;
       foreach (var pair in components.Values)
@@ -228,6 +237,40 @@ public static class GasPhysicsAnalyzer
     props.IonizingPotential = props.Radioactivity * 100f;
 
     gas.Properties = props;
+  }
+
+  private const float GasConstant = 8.314462618f;
+  private const float Ln10 = 2.302585093f;
+  private const float AntoineDefaultReferenceK = 298.15f;
+  private const float OneAtmBar = 1.01325f;
+
+  /// <summary>
+  /// Fills in the phase data a species leaves out, from what it does declare, so every condensable
+  /// species changes phase by the same physics instead of only those with fitted coefficients.
+  ///
+  /// Vapour pressure: without Antoine coefficients, a boiling point and an enthalpy of vaporization
+  /// give the Clausius-Clapeyron curve through (Tb, 1 atm). In Antoine form that is C = 0,
+  /// B = ΔHvap / (R ln10), A = log₁₀(1.01325 bar) + B / Tb, and the phase job's latent heat B·R·ln10
+  /// is then ΔHvap itself, referenced to Tb.
+  ///
+  /// Fusion: an undeclared enthalpy of fusion follows Richards' rule, ΔSfus ≈ R, so ΔHfus ≈ R·Tm.
+  /// Without one a species froze and melted at a fixed rate with no energy cost.
+  /// </summary>
+  public static void DerivePhaseCurves(ref GasProperties props)
+  {
+    if (props.AntoineA == 0f && props.BoilingPoint_K > 0f && props.EnthalpyOfVaporization_Jmol > 0f)
+    {
+      float b = props.EnthalpyOfVaporization_Jmol / (GasConstant * Ln10);
+      props.AntoineB = b;
+      props.AntoineC = 0f;
+      props.AntoineA = (float)Math.Log10(OneAtmBar) + b / props.BoilingPoint_K;
+      props.VaporLatentReferenceK = props.BoilingPoint_K;
+    }
+    if (props.VaporLatentReferenceK <= 0f)
+      props.VaporLatentReferenceK = AntoineDefaultReferenceK;
+
+    if (props.EnthalpyOfFusion_Jmol <= 0f && props.MeltingPoint_K > 0f)
+      props.EnthalpyOfFusion_Jmol = GasConstant * props.MeltingPoint_K;
   }
 
   public static float CalculateDiffusionVolume(Dictionary<string, Formulas.AtomCountPair> components, int ringCount)

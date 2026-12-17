@@ -43,6 +43,15 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     public NativeArray<float> CondensedHeatCapacity;
     [ReadOnly] public NativeArray<int> AntoineGasIndices;
     public int AntoineGasCount;
+    /// <summary>[gas] Temperature at which the latent heat is B·R·ln10; optional (298.15 K).</summary>
+    [ReadOnly] public NativeArray<float> VaporLatentReferenceK;
+    /// <summary>[gas] Melting point; below it vapour exchanges with the solid. Optional, with the next two.</summary>
+    [ReadOnly] public NativeArray<float> MeltingPointK;
+    [ReadOnly] public NativeArray<float> EnthalpyOfFusion; // [gas] J/mol
+    /// <summary>[gas] Critical temperature; above it the species cannot be liquid. Optional.</summary>
+    [ReadOnly] public NativeArray<float> CriticalTemperatureK;
+    private const float SupercriticalPsatKpa = 1e9f;
+    public NativeArray<long> SolidUMoles;                 // [gasId * RegionStride + regionIdx]
     private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
     [ReadOnly] public NativeArray<float> RegionVolumes; // [regionIdx]
 
@@ -134,39 +143,79 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
         int dataIdx = (g * RegionStride) + simIdx;
         long gasUMol = GasUMoles[dataIdx];
         long liquidMol = LiquidUMoles[dataIdx];
+        long solidMol = SolidUMoles.IsCreated ? SolidUMoles[dataIdx] : 0L;
 
-        // Saturation vapor pressure via Antoine equation, and its slope dPsat/dT.
         float tClamped = math.max(tempK, 1f);
         float denomT = C + tClamped;
         if (denomT <= 1e-3f) continue;
-        // Over no liquid the vapor condenses as pure liquid, so the share is 1.
-        float liquidShare = 1f;
-        if (liquidMol > 0)
-        {
-          if (totalLiquid < 0.0)
-          {
-            totalLiquid = 0.0;
-            for (int lg = 0; lg < GasCount; lg++)
-            {
-              long l = LiquidUMoles[(lg * RegionStride) + simIdx];
-              if (l > 0) totalLiquid += l;
-            }
-          }
-          liquidShare = totalLiquid > 0 ? (float)(liquidMol / totalLiquid) : 1f;
-        }
-        float pSatKpa = math.pow(10f, A - B / denomT) * 100f * liquidShare; // bar -> kPa
-        float dPsatdT = pSatKpa * Ln10 * B / (denomT * denomT);
-
-        float pActual = (float)gasUMol * invTotal * pressureKpa;
-        float dP = pActual - pSatKpa;
 
         // Latent heat: B * R * ln(10), the Clausius-Clapeyron reading of the Antoine slope, at the
-        // reference temperature, carried to this one by Kirchhoff's law (see LatentReferenceK).
+        // species' reference temperature, carried to this one by Kirchhoff's law (see LatentReferenceK).
         float cVapor = MolarHeatCapacityCv.IsCreated ? MolarHeatCapacityCv[g] : 0f;
         float cLiquid = CondensedMolarHeatCapacity.IsCreated ? CondensedMolarHeatCapacity[g] : cVapor;
         float dC = cVapor - cLiquid;                      // J/mol/K the gas node gains per mole evaporated
-        float latentRef = B * R_Constant * Ln10 + (cLiquid - cVapor) * LatentReferenceK;
-        float latent = math.max(0.1f * B * R_Constant * Ln10, latentRef + dC * tClamped);
+        float tRef = VaporLatentReferenceK.IsCreated && VaporLatentReferenceK[g] > 0f
+            ? VaporLatentReferenceK[g] : LatentReferenceK;
+        float latentFloor = 0.1f * B * R_Constant * Ln10;
+        float latentRef = B * R_Constant * Ln10 + (cLiquid - cVapor) * tRef;
+
+        // Below the melting point the vapour is in equilibrium with the solid: it deposits as frost
+        // and the solid sublimes (dry ice, ice in vacuum). A supercooled liquid with no solid yet
+        // keeps the liquid curve until the freezing job turns it. The solid's curve meets the
+        // liquid's at the melting point and is steeper by the heat of fusion:
+        //     P_solid(T) = P_liquid(Tm) · exp(−(ΔHsub/R)(1/T − 1/Tm)),  ΔHsub = ΔHvap(Tm) + ΔHfus.
+        // Solid and liquid share one heat capacity in this model, so sublimation is vaporization
+        // plus a constant fusion term and the exact energy update below still holds.
+        float mp = MeltingPointK.IsCreated ? MeltingPointK[g] : 0f;
+        bool overSolid = SolidUMoles.IsCreated && mp > 0f && tempK < mp && C + mp > 1e-3f
+                         && (solidMol > 0 || liquidMol <= 0);
+
+        float pSatKpa, dPsatdT, latent;
+        long condensedMol;
+        if (overSolid)
+        {
+          float fusion = EnthalpyOfFusion.IsCreated ? math.max(0f, EnthalpyOfFusion[g]) : 0f;
+          float sublimationAtMp = math.max(latentFloor, latentRef + dC * mp) + fusion;
+          float pLiquidAtMp = math.pow(10f, A - B / (C + mp)) * 100f;
+          pSatKpa = pLiquidAtMp * math.pow(10f, -(sublimationAtMp / (R_Constant * Ln10)) * (1f / tClamped - 1f / mp));
+          dPsatdT = pSatKpa * sublimationAtMp / (R_Constant * tClamped * tClamped);
+          latentRef += fusion;
+          latent = math.max(latentFloor, latentRef - fusion + dC * tClamped) + fusion;
+          condensedMol = solidMol;
+        }
+        else
+        {
+          // Saturation vapor pressure via Antoine equation, and its slope dPsat/dT.
+          // Over no liquid the vapor condenses as pure liquid, so the share is 1.
+          float liquidShare = 1f;
+          if (liquidMol > 0)
+          {
+            if (totalLiquid < 0.0)
+            {
+              totalLiquid = 0.0;
+              for (int lg = 0; lg < GasCount; lg++)
+              {
+                long l = LiquidUMoles[(lg * RegionStride) + simIdx];
+                if (l > 0) totalLiquid += l;
+              }
+            }
+            liquidShare = totalLiquid > 0 ? (float)(liquidMol / totalLiquid) : 1f;
+          }
+          pSatKpa = math.pow(10f, A - B / denomT) * 100f * liquidShare; // bar -> kPa
+          dPsatdT = pSatKpa * Ln10 * B / (denomT * denomT);
+          // Above the critical temperature no pressure holds a liquid: nothing condenses and any
+          // liquid boils off. The curve alone would keep condensing a dense gas indefinitely.
+          if (CriticalTemperatureK.IsCreated && CriticalTemperatureK[g] > 0f && tempK >= CriticalTemperatureK[g])
+          {
+            pSatKpa = SupercriticalPsatKpa;
+            dPsatdT = 0f;
+          }
+          latent = math.max(latentFloor, latentRef + dC * tClamped);
+          condensedMol = liquidMol;
+        }
+
+        float pActual = (float)gasUMol * invTotal * pressureKpa;
+        float dP = pActual - pSatKpa;
         float dTPerUMol = latent * 1e-6f / capacity;
 
         // How far this step may go: the transfer that leaves the region exactly saturated once
@@ -207,7 +256,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
           GasUMoles[dataIdx] = gasUMol - transfer;
           if (CondensedHeatCapacity.IsCreated)
             CondensedHeatCapacity[simIdx] += math.max(1e-6f, transfer * 1e-6f * cLiquid);
-          LiquidUMoles[dataIdx] = liquidMol + transfer;
+          if (overSolid) SolidUMoles[dataIdx] = solidMol + transfer;
+          else LiquidUMoles[dataIdx] = liquidMol + transfer;
 
           // Exothermic. Exact form of the balance C*T + n_vapor*L_ref = const, with the vapor's
           // capacity becoming the liquid's: see LatentReferenceK.
@@ -219,16 +269,18 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
             capacity = (float)after;
           }
         }
-        else if (dP < 0f && liquidMol > 0)
+        else if (dP < 0f && condensedMol > 0)
         {
-          // Undersaturated with liquid present -> evaporate toward saturation.
-          float rateLimited = (float)liquidMol * EvaporationRate * TimeStep;
+          // Undersaturated with liquid (or, below the melting point, solid) present -> evaporate
+          // (sublime) toward saturation.
+          float rateLimited = (float)condensedMol * EvaporationRate * TimeStep;
           transfer = (long)math.min(eqUMol, rateLimited);
-          transfer = math.clamp(transfer, 0L, liquidMol);
+          transfer = math.clamp(transfer, 0L, condensedMol);
           if (transfer == 0) continue;
 
           GasUMoles[dataIdx] = gasUMol + transfer;
-          LiquidUMoles[dataIdx] = liquidMol - transfer;
+          if (overSolid) SolidUMoles[dataIdx] = solidMol - transfer;
+          else LiquidUMoles[dataIdx] = liquidMol - transfer;
 
           // Endothermic; the mirror image of condensation above.
           double dn = transfer * 1e-6;

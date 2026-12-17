@@ -29,6 +29,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
     private const float R_Constant = 8.314462618f;
     private const float Ln10 = 2.302585093f;
     private const float LatentReferenceK = 298.15f;
+    /// <summary>[gas] Temperature at which the latent heat is B·R·ln10; optional (298.15 K).</summary>
+    [ReadOnly] public NativeArray<float> VaporLatentReferenceK;
 
     public int RegionStride;
     public int LiveRegionEnd;
@@ -124,7 +126,8 @@ namespace SolarWeb.Pneuma.Jobs.Plants
                   {
                     float cVapor = MolarHeatCapacityCv.IsCreated ? MolarHeatCapacityCv[gasId] : 0f;
                     float cLiquid = CondensedMolarHeatCapacity.IsCreated ? CondensedMolarHeatCapacity[gasId] : cVapor;
-                    float latentRef = AntoineB[gasId] * R_Constant * Ln10 + (cLiquid - cVapor) * LatentReferenceK;
+                    float tRef = VaporLatentReferenceK.IsCreated && VaporLatentReferenceK[gasId] > 0f ? VaporLatentReferenceK[gasId] : LatentReferenceK;
+                    float latentRef = AntoineB[gasId] * R_Constant * Ln10 + (cLiquid - cVapor) * tRef;
                     float latent = math.max(0.1f * AntoineB[gasId] * R_Constant * Ln10, latentRef + (cVapor - cLiquid) * tClamped);
                     float joules = creditedUMol * 1e-6f * latent;
                     float condensedJK = CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[r] : 0f;

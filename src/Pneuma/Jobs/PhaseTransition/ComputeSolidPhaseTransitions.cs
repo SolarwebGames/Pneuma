@@ -78,17 +78,24 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
         : 0f;
       bool haveSolutes = !SkipSoluteScan && Solubility.IsCreated && MolarMass.IsCreated;
 
-      // Mass of solvent: every non-solute liquid.
+      // Mass of solvent: every non-solute liquid. And the moles dissolved in it (solutes and Henry
+      // gases), whose molality lowers the solvent's freezing point: brine freezes below 0 °C.
       double solventKg = 0;
+      double dissolvedMol = 0;
       if (haveSolutes)
       {
         for (int g = 0; g < GasCount; g++)
         {
-          if (Solubility[g] > 0f || (HenrySolubility.IsCreated && HenrySolubility[g] > 0f)) continue;
           long l = LiquidUMoles[(g * RegionStride) + simIdx];
+          if (Solubility[g] > 0f || (HenrySolubility.IsCreated && HenrySolubility[g] > 0f))
+          {
+            if (l > 0) dissolvedMol += l * 1e-6;
+            continue;
+          }
           if (l > 0) solventKg += l * 1e-9 * MolarMass[g]; // umol * g/mol -> kg
         }
       }
+      float molality = solventKg > 0 ? (float)(dissolvedMol / solventKg) : 0f;
 
       for (int g = 0; g < GasCount; g++)
       {
@@ -121,6 +128,11 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
         long solidUMol = SolidUMoles[dataIdx];
 
         float lf = haveFusion ? EnthalpyOfFusion[g] : 0f;
+        // A solvent holding dissolved matter freezes lower (its ice is pure). Gases dissolved in it
+        // are not themselves solvents and keep their own melting point.
+        bool isSolvent = !(HenrySolubility.IsCreated && HenrySolubility[g] > 0f);
+        if (isSolvent && molality > 0f && EnthalpyOfFusion.IsCreated)
+          mp -= SolarWeb.Pneuma.MathA.LiquidMath.FreezingPointDepressionK(mp, EnthalpyOfFusion[g], MolarMass[g], molality);
         if (lf > 0f)
         {
           if (capacity <= 0f) continue; // nothing to pay the latent heat with

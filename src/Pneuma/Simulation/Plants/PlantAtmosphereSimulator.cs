@@ -205,6 +205,7 @@ namespace SolarWeb.Pneuma.Simulation
         AntoineA = gasData.AntoineA,
         AntoineB = gasData.AntoineB,
         AntoineC = gasData.AntoineC,
+        VaporLatentReferenceK = gasData.VaporLatentReferenceK,
         MolarHeatCapacityCv = gasData.MolarHeatCapacityCv,
         CondensedMolarHeatCapacity = gasData.CondensedMolarHeatCapacity
       };

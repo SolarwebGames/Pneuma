@@ -107,14 +107,39 @@ namespace SolarWeb.Pneuma.Gas
     /// <summary>Antoine equation coefficient C [K].</summary>
     public float AntoineC;
 
-    /// <summary>Normal boiling point [K] at 1 atm. Informational; Antoine equation is used at runtime.</summary>
+    /// <summary>
+    /// Normal boiling point [K] at 1 atm. With <see cref="EnthalpyOfVaporization_Jmol"/> it gives a
+    /// gas without Antoine coefficients a vapour-pressure curve (Clausius-Clapeyron through this point).
+    /// For a gas that sublimes at 1 atm (CO2) it is the sublimation point.
+    /// </summary>
     public float BoilingPoint_K;
     public float MeltingPoint_K;
 
     /// <summary>
+    /// Molar enthalpy of vaporization [J/mol] at the normal boiling point, e.g. 5560 for N2. Used
+    /// only when the gas has no Antoine coefficients: the vapour pressure is then
+    /// P = 1 atm · exp(−(ΔHvap/R)(1/T − 1/Tb)), which is an Antoine curve with C = 0, so
+    /// GasPhysicsAnalyzer writes it into the Antoine fields and every consumer reads one curve.
+    /// </summary>
+    public float EnthalpyOfVaporization_Jmol;
+
+    /// <summary>
+    /// Critical temperature [K]: above it no pressure makes a liquid (O2 154.6, N2 126.2). The
+    /// vapour curve stops here, so 15 MPa of oxygen in a pipe at −75 °C stays a gas. 0 = no limit.
+    /// </summary>
+    public float CriticalTemperature_K;
+
+    /// <summary>
+    /// Temperature [K] at which the latent heat of vaporization is B·R·ln10 (Kirchhoff's law carries
+    /// it elsewhere). Derived: the boiling point for a Clausius-Clapeyron curve, else 298.15 K.
+    /// </summary>
+    public float VaporLatentReferenceK;
+
+    /// <summary>
     /// Molar enthalpy of fusion [J/mol], e.g. 6010 for water. Melting draws it from the region and
     /// freezing returns it, so a melting ice chunk chills its room and melts only as fast as the room
-    /// can supply heat. 0 = melt and freeze at a fixed rate with no energy cost.
+    /// can supply heat. Undeclared, it follows Richards' rule (ΔHfus ≈ R·Tm), so no species changes
+    /// phase for free.
     /// </summary>
     public float EnthalpyOfFusion_Jmol;
 
@@ -123,6 +148,13 @@ namespace SolarWeb.Pneuma.Gas
     /// liquid takes from its gas and so where a vessel's liquid surface sits. 0 = assume 1 g/cm³.
     /// </summary>
     public float LiquidMolarVolume_m3;
+
+    /// <summary>
+    /// Molar volume of the solid [m³/mol], e.g. 1.965e-5 for ice (0.917 g/cm³, 9% larger than the
+    /// water it froze from). Sets how much room a region's frozen contents take, so a freezing pool
+    /// rises and squeezes the gas above it. 0 = same as the liquid.
+    /// </summary>
+    public float SolidMolarVolume_m3;
 
     /// <summary>
     /// Solubility [mol per kg of solvent], e.g. 4.6 for KCl in water at 20 °C. Nonzero marks the
