@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace SolarWeb.Pneuma.Planetary
 {
@@ -257,8 +258,16 @@ namespace SolarWeb.Pneuma.Planetary
       // 2. Compute vertical velocity (wind convergence, orographic lift/rain-shadow, ITCZ/Hadley overturning, diurnal convection).
       ComputeVerticalVelocity(systems, idx, surface, solarClockSeconds);
 
-      // 3. RK2 midpoint semi-Lagrangian advection along the live 2D wind field.
-      for (int iLat = 0; iLat < LatCount; iLat++)
+      // Gas fields that are +0.0 everywhere stay exactly +0.0 through advection, diffusion and decay
+      // (bilinear weights are non-negative), so skip them; most species never get an anomaly.
+      MarkLiveGasFields(gasCount);
+      var live = liveGasSlots;
+      int liveCount = liveGasCount;
+
+      // 3. RK2 midpoint semi-Lagrangian advection along the live 2D wind field. Rows are independent
+      // (each cell writes only its own scratch slot from the previous state), so they run in parallel
+      // with bit-identical results.
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
         float lat = LatRadTable[iLat];
         for (int iLon = 0; iLon < LonCount; iLon++)
@@ -283,17 +292,20 @@ namespace SolarWeb.Pneuma.Planetary
           scratchCloud[ci] = w.Apply(cloudDensity, 0);
           scratchConvective[ci] = w.Apply(convectiveCloud, 0);
           scratchMoisture[ci] = w.Apply(moisture, 0);
-          for (int g = 0; g < gasCount; g++)
+          for (int k = 0; k < liveCount; k++)
+          {
+            int g = live[k];
             scratchGas[g * CellCount + ci] = w.Apply(gasAnomalies, g * CellCount);
+          }
         }
-      }
+      });
 
       // 4. Low-dissipation spherical eddy diffusion + radiative relaxation.
       float diffK = Math.Clamp((float)(0.10 * dtDays), 0f, 0.14f);
       float tempDecay = MathF.Exp((float)(-dtDays / 2.6));
       float gasDecay = MathF.Exp((float)(-dtDays / 3.2));
 
-      for (int iLat = 0; iLat < LatCount; iLat++)
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
         int iNorth = Math.Min(LatCount - 1, iLat + 1);
         int iSouth = Math.Max(0, iLat - 1);
@@ -319,15 +331,15 @@ namespace SolarWeb.Pneuma.Planetary
           float avgM = 0.25f * (scratchMoisture[cN] + scratchMoisture[cS] + scratchMoisture[cE] + scratchMoisture[cW]);
           moisture[ci] = Math.Clamp(scratchMoisture[ci] + diffK * (avgM - scratchMoisture[ci]), 0f, 1.5f);
 
-          for (int g = 0; g < gasCount; g++)
+          for (int k = 0; k < liveCount; k++)
           {
-            int b = g * CellCount;
+            int b = live[k] * CellCount;
             float cur = scratchGas[b + ci];
             float avgG = 0.25f * (scratchGas[b + cN] + scratchGas[b + cS] + scratchGas[b + cE] + scratchGas[b + cW]);
             gasAnomalies[b + ci] = Math.Clamp((cur + diffK * (avgG - cur)) * gasDecay, -MaxGasAnomaly, MaxGasAnomaly);
           }
         }
-      }
+      });
 
       // 5. Frontal forcing (warm/cold air masses, frontal moisture/uplift signatures, storm gas plumes).
       if (systems != null)
@@ -378,7 +390,8 @@ namespace SolarWeb.Pneuma.Planetary
       float rossbyAmp = (0.14f / (float)PlanetaryParams.SecondsPerDay) * energy;
 
       // Pass 1: 3-cell background zonal circulation + traveling Rossby waves + baroclinic thermal wind.
-      for (int iLat = 0; iLat < LatCount; iLat++)
+      // Per-cell and independent (reads only tempAnomalyC), so rows run in parallel.
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
         float lat = LatRadTable[iLat];
         float cosLat = CosLatTable[iLat];
@@ -410,12 +423,16 @@ namespace SolarWeb.Pneuma.Planetary
           windLon[ci] = baseZonal - dTdLat * thermalScale / cosLat;
           windLat[ci] = rossby + dTdLon * thermalScale;
         }
-      }
+      });
 
       // Pass 2: Geostrophic cyclonic/anticyclonic swirl + Ekman frictional inflow/outflow around tracked systems.
       if (systems != null)
       {
         float speedNorm = (0.58f / (float)PlanetaryParams.SecondsPerDay) * MathF.Min(1.5f, energy);
+        // Row-parallel with the system loop inside: each cell still accumulates the systems in list
+        // order, so the sums are bit-identical to the sequential system-outer loop.
+        Parallel.For(0, LatCount, RowParallelOptions, iLat =>
+        {
         for (int sIdx = 0; sIdx < systems.Count; sIdx++)
         {
           var s = systems[sIdx];
@@ -432,7 +449,7 @@ namespace SolarWeb.Pneuma.Planetary
           float vortexSpeed = speedNorm * s.Intensity * MathF.Abs(pressureFactor);
           float lowSign = pressureFactor >= 0f ? 1f : -1f; // +1 = low (cyclonic + inflow), -1 = high (anticyclonic + outflow)
 
-          for (int iLat = latMin; iLat <= latMax; iLat++)
+          if (iLat >= latMin && iLat <= latMax)
           {
             float lat = LatRadTable[iLat];
             float cosLat = CosLatTable[iLat];
@@ -472,6 +489,7 @@ namespace SolarWeb.Pneuma.Planetary
             }
           }
         }
+        });
       }
 
       // Clamp wind components to physical bounds.
@@ -500,7 +518,8 @@ namespace SolarWeb.Pneuma.Planetary
       // Scale orographic slope * wind (rad/s * 1/rad = 1/s) to vertical velocity proxy.
       const float oroScale = 520f;
 
-      for (int iLat = 0; iLat < LatCount; iLat++)
+      // Per-cell and independent (reads the finished wind field), so rows run in parallel.
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
         float lat = LatRadTable[iLat];
         float sinLat = SinLatTable[iLat];
@@ -546,11 +565,14 @@ namespace SolarWeb.Pneuma.Planetary
 
           verticalVelocity[ci] = Math.Clamp(conv + oro + hadley + diurnal, -1f, 1f);
         }
-      }
+      });
 
       // 4. Frontal uplift along active storm systems & subsidence inside ClearHigh ridges.
       if (systems != null)
       {
+        // Row-parallel, systems applied in list order per cell: bit-identical to the sequential loop.
+        Parallel.For(0, LatCount, RowParallelOptions, iLat =>
+        {
         for (int sIdx = 0; sIdx < systems.Count; sIdx++)
         {
           var s = systems[sIdx];
@@ -562,7 +584,7 @@ namespace SolarWeb.Pneuma.Planetary
           int latMin = Math.Max(0, (int)MathF.Floor(((s.LatitudeRad - rMax) + PlanetaryWeatherSystem.HalfPi) / MathF.PI * LatCount));
           int latMax = Math.Min(LatCount - 1, (int)MathF.Ceiling(((s.LatitudeRad + rMax) + PlanetaryWeatherSystem.HalfPi) / MathF.PI * LatCount));
 
-          for (int iLat = latMin; iLat <= latMax; iLat++)
+          if (iLat >= latMin && iLat <= latMax)
           {
             float lat = LatRadTable[iLat];
             for (int iLon = 0; iLon < LonCount; iLon++)
@@ -574,6 +596,7 @@ namespace SolarWeb.Pneuma.Planetary
             }
           }
         }
+        });
       }
     }
 
@@ -710,6 +733,11 @@ namespace SolarWeb.Pneuma.Planetary
           TrackGas(g.Formula);
 
       float forceK = 1f - MathF.Exp((float)(-dtSeconds / 550.0));
+      // Row-parallel with systems applied in list order per cell: every cell sees the same sequence of
+      // updates as the sequential loop, so the result is bit-identical. Gas slots were resolved above,
+      // so slotByFormula is only read here.
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
+      {
       for (int sIdx = 0; sIdx < systems.Count; sIdx++)
       {
         var s = systems[sIdx];
@@ -720,7 +748,7 @@ namespace SolarWeb.Pneuma.Planetary
         int latMin = Math.Max(0, (int)MathF.Floor(((s.LatitudeRad - rMax) + PlanetaryWeatherSystem.HalfPi) / MathF.PI * LatCount));
         int latMax = Math.Min(LatCount - 1, (int)MathF.Ceiling(((s.LatitudeRad + rMax) + PlanetaryWeatherSystem.HalfPi) / MathF.PI * LatCount));
 
-        for (int iLat = latMin; iLat <= latMax; iLat++)
+        if (iLat >= latMin && iLat <= latMax)
         {
           float lat = LatRadTable[iLat];
           for (int iLon = 0; iLon < LonCount; iLon++)
@@ -764,6 +792,7 @@ namespace SolarWeb.Pneuma.Planetary
           }
         }
       }
+      });
     }
 
     /// <summary>Injects a localized gas and/or temperature plume (e.g. colony exhaust, skyfire, engine) into the grid.</summary>
@@ -1015,6 +1044,40 @@ namespace SolarWeb.Pneuma.Planetary
       for (int i = 0; i < LonCount; i++)
         t[i] = MathF.Cos(LonRadTable[i]);
       return t;
+    }
+
+    /// <summary>
+    /// Worker cap for the row-parallel loops (-1 = all cores, 1 = run rows sequentially). The rows
+    /// write disjoint cells and keep each cell's update order, so every setting gives bit-identical
+    /// results; this only trades latency for cores.
+    /// </summary>
+    public static int MaxParallelism
+    {
+      get => RowParallelOptions.MaxDegreeOfParallelism;
+      set => RowParallelOptions.MaxDegreeOfParallelism = value == 0 ? -1 : value;
+    }
+
+    private static readonly ParallelOptions RowParallelOptions = new();
+
+    private int[] liveGasSlots = Array.Empty<int>();
+    private int liveGasCount;
+
+    /// <summary>
+    /// Lists the gas slots whose anomaly field has any bit set. A field of all +0.0 is a fixed point of
+    /// advection, diffusion, decay and the clamp, so leaving it out is exact (−0.0 counts as live, since
+    /// the arithmetic would turn it into +0.0).
+    /// </summary>
+    private void MarkLiveGasFields(int gasCount)
+    {
+      if (liveGasSlots.Length < gasCount) liveGasSlots = new int[gasCount];
+      int n = 0;
+      var bits = System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(gasAnomalies.AsSpan());
+      for (int g = 0; g < gasCount; g++)
+      {
+        if (bits.Slice(g * CellCount, CellCount).IndexOfAnyExcept(0) >= 0)
+          liveGasSlots[n++] = g;
+      }
+      liveGasCount = n;
     }
 
     private static BilinearWeights Weights(float latRad, float lonRad)

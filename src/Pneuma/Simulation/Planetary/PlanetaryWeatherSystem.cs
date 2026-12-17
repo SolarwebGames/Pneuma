@@ -73,6 +73,11 @@ namespace SolarWeb.Pneuma.Planetary
       if (Intensity <= 0f || AngularRadiusRad <= 1e-4f) return 0f;
       float aspect = AspectRatio < 1f ? 1f : AspectRatio;
       float maxReach = AngularRadiusRad * aspect;
+      // Great-circle distance is never less than the latitude difference, so a point that far off in
+      // latitude alone is out of reach. The 2e-3 rad margin covers acos's float error at these
+      // distances, so this returns 0 only where the full test below would too (it saves the trig on
+      // most of the planet for callers that scan every cell).
+      if (MathF.Abs(latRad - LatitudeRad) > maxReach + 2e-3f) return 0f;
       float dist = AngularDistanceRad(LatitudeRad, LongitudeRad, latRad, lonRad);
       if (dist >= maxReach) return 0f;
 

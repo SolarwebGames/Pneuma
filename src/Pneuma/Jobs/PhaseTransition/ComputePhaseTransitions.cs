@@ -120,6 +120,15 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
         float A = AntoineA[g];
         if (A == 0f) continue; // not condensable
 
+        // Absent species: with no vapour, liquid or solid, neither branch below can transfer anything
+        // (dP <= 0 and nothing condensed to evaporate), so skip the Antoine pow() calls. Exact.
+        {
+          int presentIdx = (g * RegionStride) + simIdx;
+          if (GasUMoles[presentIdx] == 0 && LiquidUMoles[presentIdx] == 0
+              && (!SolidUMoles.IsCreated || SolidUMoles[presentIdx] == 0))
+            continue;
+        }
+
         // Aqueous gases (HenrySolubility > 0) are governed by Henry's law in ComputeGasDissolution
         // whenever a liquid solvent is present, rather than pure-liquid Antoine vapor pressure.
         if (HenrySolubility.IsCreated && HenrySolubility[g] > 0f)

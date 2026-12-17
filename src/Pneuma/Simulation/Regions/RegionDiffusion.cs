@@ -7,10 +7,27 @@ using SolarWeb.Pneuma.Logging;
 
 namespace SolarWeb.Pneuma.Simulation
 {
-  public class RegionDiffusion
+  public class RegionDiffusion : System.IDisposable
   {
     private AtmosphereGrid State => manager.State;
     private readonly AtmosphereManager manager;
+
+    // Per-face conductance and per-region stability caches for DoThermalFlux (see ComputeFaceThermalFlux.Pass).
+    private Unity.Collections.NativeArray<float> faceConductanceCache;
+    private Unity.Collections.NativeArray<float> regionPhiCache;
+
+    private static void EnsureCapacity(ref Unity.Collections.NativeArray<float> array, int length)
+    {
+      if (array.IsCreated && array.Length >= length) return;
+      if (array.IsCreated) array.Dispose();
+      array = new Unity.Collections.NativeArray<float>(System.Math.Max(length, 64), Unity.Collections.Allocator.Persistent);
+    }
+
+    public void Dispose()
+    {
+      if (faceConductanceCache.IsCreated) faceConductanceCache.Dispose();
+      if (regionPhiCache.IsCreated) regionPhiCache.Dispose();
+    }
 
     public RegionDiffusion(AtmosphereManager manager)
     {
@@ -253,7 +270,20 @@ namespace SolarWeb.Pneuma.Simulation
         RegionFaceIndices = State.RegionFaceBuffer.RegionFaceIndices,
       };
 
-      var computeHandle = computeJob.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
+      int faceCount = State.RegionFaceBuffer.TotalFaceCount;
+      int phiCount = System.Math.Min(State.LiveRegionEnd, State.DynamicRegionPoolStart);
+      EnsureCapacity(ref faceConductanceCache, faceCount);
+      EnsureCapacity(ref regionPhiCache, phiCount);
+      computeJob.FaceConductanceCache = faceConductanceCache;
+      computeJob.RegionPhiCache = regionPhiCache;
+      computeJob.PhiCacheCount = phiCount;
+
+      computeJob.Pass = ComputeFaceThermalFlux.PassConductance;
+      var conductanceHandle = computeJob.ScheduleOrRun(faceCount, 64, dependency);
+      computeJob.Pass = ComputeFaceThermalFlux.PassStability;
+      var stabilityHandle = computeJob.ScheduleOrRun(phiCount, 64, conductanceHandle);
+      computeJob.Pass = ComputeFaceThermalFlux.PassFlux;
+      var computeHandle = computeJob.ScheduleOrRun(faceCount, 64, stabilityHandle);
 
       var applyJob = new ApplyRegionThermalFlux
       {

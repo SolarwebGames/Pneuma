@@ -333,7 +333,8 @@ namespace SolarWeb.Pneuma.Simulation
         ActiveTicks = State.RegionStates.ActiveTicks,
         EquilibriumTicks = State.RegionStates.EquilibriumTicks,
         DynamicRegionPoolStart = State.DynamicRegionPoolStart,
-        MaxDynRegions = AtmosphereGrid.MaxDynRegions,
+        // Only slots below the high-water mark can be live; the rest of the pool has Parent < 0.
+        MaxDynRegions = System.Math.Min(AtmosphereGrid.MaxDynRegions, State.DynRegionHighWater),
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,

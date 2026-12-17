@@ -1170,7 +1170,9 @@ namespace SolarWeb.Pneuma.Simulation
 			// Skipping regions with no active source would leave the previous tick's rate in place,
 			// so a heater that switched off would keep stirring its cell for as long as the split
 			// lived. Cannot early-out on an empty map for the same reason.
-			for (int slot = 0; slot < AtmosphereGrid.MaxDynRegions; slot++)
+			// Live slots all sit below DynRegionHighWater (allocation raises it, freeing trims it), so
+			// the rest of the 3000-slot pool has Parent < 0 and is skipped either way.
+			for (int slot = 0; slot < State.DynRegionHighWater; slot++)
 			{
 				int parentReg = State.DynamicRegions.Parent[slot];
 				if (parentReg < 0) continue;
@@ -1217,6 +1219,7 @@ namespace SolarWeb.Pneuma.Simulation
 			GasRegistry.Dispose();
 			WindMap.Dispose();
 			PlantSimulator.Dispose();
+			RegionDiffusion?.Dispose();
 			if (DirtyFaceIndices.IsCreated) DirtyFaceIndices.Dispose();
 		}
 	}

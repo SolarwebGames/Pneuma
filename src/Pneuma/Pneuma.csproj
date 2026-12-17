@@ -27,6 +27,9 @@
     <Nullable>enable</Nullable>
     <DebugSymbols>true</DebugSymbols>
     <DebugType>embedded</DebugType>
+    <!-- Always optimized: the Debug build is what DeployToKalyphos copies into the game, and the
+         unoptimized JIT ran the simulation 5-9x slower than Release (DEBUG validation is unaffected). -->
+    <Optimize>true</Optimize>
   </PropertyGroup>
 
   <Import Project="..\..\UnityCompat.targets" />

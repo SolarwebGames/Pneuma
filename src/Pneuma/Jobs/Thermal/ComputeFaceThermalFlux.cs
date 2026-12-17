@@ -68,11 +68,48 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     /// </summary>
     public float SentinelCellVolume;
 
-    [WriteOnly] public NativeArray<float> FaceThermalFlux;
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceThermalFlux;
 
-    public void Execute(int fIdx)
+    /// <summary>
+    /// Which pass this schedule runs when the per-face/per-region caches are bound (static faces):
+    /// <see cref="PassConductance"/> fills <see cref="FaceConductanceCache"/> per face,
+    /// <see cref="PassStability"/> fills <see cref="RegionPhiCache"/> per region from those values, and
+    /// <see cref="PassFlux"/> (the default) computes the flux. Without the caches every face recomputed
+    /// the conductance of all faces of both its regions (quadratic in region degree); the cached
+    /// passes sum the same values in the same order, so the result is bit-identical.
+    /// </summary>
+    public int Pass;
+    public const int PassFlux = 0, PassConductance = 1, PassStability = 2;
+
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceConductanceCache;
+    [NativeDisableParallelForRestriction] public NativeArray<float> RegionPhiCache;
+    /// <summary>Regions [0, PhiCacheCount) have <see cref="RegionPhiCache"/> filled; others compute it directly.</summary>
+    public int PhiCacheCount;
+
+    public void Execute(int index)
     {
-      float g = Conductance(fIdx);
+      switch (Pass)
+      {
+        case PassConductance:
+          FaceConductanceCache[index] = Conductance(index);
+          return;
+        case PassStability:
+          RegionPhiCache[index] = StabilityFactor(index, index == SentinelRegionIndex ? 0f : Capacity(index));
+          return;
+        default:
+          ExecuteFlux(index);
+          return;
+      }
+    }
+
+    private float FaceConductance(int fIdx) => FaceConductanceCache.IsCreated ? FaceConductanceCache[fIdx] : Conductance(fIdx);
+
+    private float Phi(int r, float cap) =>
+      RegionPhiCache.IsCreated && r >= 0 && r < PhiCacheCount ? RegionPhiCache[r] : StabilityFactor(r, cap);
+
+    private void ExecuteFlux(int fIdx)
+    {
+      float g = FaceConductance(fIdx);
       if (g <= 0f)
       {
         FaceThermalFlux[fIdx] = 0f;
@@ -101,7 +138,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         // source feeding a sink through the face) keep their true G, and stops a stiff region at
         // that mean instead of past it. Both regions read this one stored value, so energy is
         // conserved; the stiffer side governs.
-        float phi = math.min(StabilityFactor(iA, capA), StabilityFactor(iB, capB));
+        float phi = math.min(Phi(iA, capA), Phi(iB, capB));
         FaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux * phi, maxFlux);
         return;
       }
@@ -124,7 +161,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       int cnt = RegionFaceCounts[r];
       float gSum = 0f;
       for (int i = 0; i < cnt; i++)
-        gSum += Conductance(RegionFaceIndices[off + i]);
+        gSum += FaceConductance(RegionFaceIndices[off + i]);
       float sN = gSum * TimeStep / cap;
       return sN <= 1f ? 1f : 1f / sN;
     }
