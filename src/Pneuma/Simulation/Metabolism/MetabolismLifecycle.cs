@@ -4,6 +4,7 @@ using Unity.Jobs;
 using SolarWeb.Pneuma.Data;
 using SolarWeb.Pneuma.Jobs.Metabolism;
 using SolarWeb.Pneuma.Metabolism;
+using SolarWeb.Pneuma.Scheduling;
 
 namespace SolarWeb.Pneuma.Simulation
 {
@@ -49,7 +50,7 @@ namespace SolarWeb.Pneuma.Simulation
           StageActive = batch.StageActive,
           StageJustTriggered = batch.StageJustTriggered,
           StageJustReset = batch.StageJustReset,
-        }.Schedule(batch.Count, 32).Complete();
+        }.ScheduleOrRun(batch.Count, 32, default).Complete();
       }
     }
 

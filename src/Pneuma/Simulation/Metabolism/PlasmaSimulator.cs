@@ -1,6 +1,7 @@
 using SolarWeb.Pneuma.Jobs.Metabolism;
 using SolarWeb.Pneuma.Logging;
 using SolarWeb.Pneuma.Metabolism;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Simulation
@@ -53,7 +54,7 @@ namespace SolarWeb.Pneuma.Simulation
           FreeGasReleaseFactors = batch.FreeGasReleaseFactors,
           PlasmaExchangeEfficiencies = batch.EntityPlasmaExchangeEfficiency,
           EntitySolubilityScale = batch.EntitySolubilityScale,
-        }.Schedule((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, dependency);
+        }.ScheduleOrRun((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, dependency);
         diffusionHandle = JobHandle.CombineDependencies(diffusionHandle, jobHandle);
       }
 
@@ -81,7 +82,7 @@ namespace SolarWeb.Pneuma.Simulation
           Reactions = batch.Reactions,
           TotalFreePlasma = batch.TotalFreePlasma,
           Props = batch.Settings,
-        }.Schedule((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, dependency);
+        }.ScheduleOrRun((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, dependency);
 
         metabolicReactions = JobHandle.CombineDependencies(metabolicReactions, jobHandle);
       }
@@ -107,7 +108,7 @@ namespace SolarWeb.Pneuma.Simulation
           PlasmaStorage = batch.PlasmaStorage,
           FiltrationEfficiencies = batch.EntityPlasmaFiltrationEfficiency,
           ExcretionEfficiencies = batch.ExcretedEfficiencies,
-        }.Schedule(batch.Count, 32, dependency);
+        }.ScheduleOrRun(batch.Count, 32, dependency);
 
         plasmaFiltration = JobHandle.CombineDependencies(plasmaFiltration, jobHandle);
       }

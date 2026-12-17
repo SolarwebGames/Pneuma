@@ -537,6 +537,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 				var phaseChangeJob = new PreparePhaseChangeVFXJob
 				{
 					ActiveRegionIndices = State.RegionStates.ActiveIndices.AsArray(),
+					RegionToRoomID = State.RegionStates.RegionToRoomID,
 					SolidUMoles = State.SolidComposition.uMoles,
 					PreviousSolidUMoles = State.SolidComposition.PreviousuMoles,
 					LiquidUMoles = State.LiquidComposition.uMoles,

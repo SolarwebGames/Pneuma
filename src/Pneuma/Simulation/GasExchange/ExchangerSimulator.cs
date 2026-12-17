@@ -91,7 +91,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelRegionIndex = State.SentinelRegionIndex,
         Keys = buf.SortKeys,
         Indices = buf.SortIndices
-      }.Schedule(buf.Count, 64, dependency);
+      }.ScheduleOrRun(buf.Count, 64, dependency);
 
       // B. Sort Indices by Keys
       // Since NativeSortExtension.Sort(keys, values) is missing or ambiguous,
@@ -132,7 +132,7 @@ namespace SolarWeb.Pneuma.Simulation
         NewSampleRates = buf.SampleRates_B,
 
         GlobalIndexLookup = buf.GlobalIndexLookup
-      }.Schedule(buf.Count, 64, default);
+      }.ScheduleOrRun(buf.Count, 64, default);
 
       // D. Find Batches (must read newly sorted keys from SortKeys_B, not unsorted SortKeys)
       var batchHandle = new FindRegionBatches
@@ -144,7 +144,7 @@ namespace SolarWeb.Pneuma.Simulation
         BatchSampleRates = buf.BatchSampleRates,
         BatchStartIndices = buf.BatchStartIndices,
         BatchCounts = buf.BatchCounts
-      }.Schedule(reorderHandle);
+      }.ScheduleOrRun(reorderHandle);
 
       // E. Swap Buffers (Struct copy on main thread after completion or via a pointer swap if we had one)
       // Since we are scheduling, we need to ensure the swap happens AFTER reorderHandle completes.

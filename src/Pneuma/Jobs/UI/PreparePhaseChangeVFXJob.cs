@@ -11,6 +11,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
   public struct PreparePhaseChangeVFXJob : IJob
   {
     [ReadOnly] public NativeArray<int> ActiveRegionIndices;
+    [ReadOnly] public NativeArray<int> RegionToRoomID;
     [ReadOnly] public NativeArray<long> SolidUMoles; // Stride * GasCount
     [ReadOnly] public NativeArray<long> PreviousSolidUMoles;
     [ReadOnly] public NativeArray<long> LiquidUMoles;
@@ -33,6 +34,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
       for (int i = 0; i < ActiveRegionCount; i++)
       {
         int rIdx = ActiveRegionIndices[i];
+        if (RegionToRoomID[rIdx] < 0) continue;
 
         for (int g = 0; g < GasCount; g++)
         {

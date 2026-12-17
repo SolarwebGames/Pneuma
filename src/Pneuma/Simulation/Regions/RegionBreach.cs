@@ -1,5 +1,6 @@
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Jobs.Diffusion;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Logging;
 
@@ -37,7 +38,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelCellIndex = State.SentinelCellIndex,
         BreachPThresholdKpa = 10f,
         BreachFluxThresholdUmol = 50_000f,
-      }.Schedule(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
+      }.ScheduleOrRun(State.RegionFaceBuffer.TotalFaceCount, 64, dependency);
 
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
