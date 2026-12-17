@@ -25,10 +25,34 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<byte> SettledCondensate;
     private bool IsSettled(int region) => SettledCondensate.IsCreated && region != SentinelIndex && SettledCondensate[region] != 0;
 
+    /// <summary>Per region, 1 where the region floods. See RegionPhysicsBuffer.Floodable. Optional.</summary>
+    [ReadOnly] public NativeArray<byte> Floodable;
+    /// <summary>Per gas, molar mass (g/mol): the density of a flooding liquid follows from it. Required with Floodable.</summary>
+    [ReadOnly] public NativeArray<float> MolarMass;
+
+    /// <summary>True when the outdoors is a liquid body (ExternalEnvironment.IsSubmerged).</summary>
+    public bool SentinelSubmerged;
+    /// <summary>Per gas, µmol of the covering liquid in one full sentinel cell (ExternalEnvironment.LiquidUMolesInOneCell).</summary>
+    [ReadOnly] public NativeArray<long> SentinelLiquidUMoles;
+    /// <summary>Density (kg/m^3) of the covering liquid.</summary>
+    public float SentinelLiquidDensityKgM3;
+
+    /// <summary>
+    /// Optional diagnostic, per face: liquid volume (m^3) the flood path moved this tick, positive A to
+    /// B. Read by the host to draw flow and splashes. Overwritten for every face each tick.
+    /// </summary>
+    [NativeDisableParallelForRestriction] public NativeArray<float> FaceLiquidFlowM3;
+
+    private bool FloodsAt(int region) => region == SentinelIndex
+      ? SentinelSubmerged
+      : Floodable.IsCreated && MolarMass.IsCreated && Floodable[region] != 0;
+
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> RegionVolumes;
     [ReadOnly] public NativeArray<float> LiquidVolumeM3;
+    /// <summary>Optional: ice volume per region. It takes room and raises the level, but never flows.</summary>
+    [ReadOnly] public NativeArray<float> SolidVolumeM3;
     [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
     [ReadOnly] public NativeArray<int> RegionFaceCounts;
 
@@ -41,6 +65,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
+    /// <summary>Motor rating (W) of each face's pump; caps the liquid it can lift. Optional.</summary>
+    [ReadOnly] public NativeArray<float> FaceMaxPumpPowerW;
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
     [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
 
@@ -101,7 +127,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
             if ((lRow[r] | sRow[r]) != 0) wet[r] = 1;
         }
       }
-      bool sentinelWet = false;
+      bool sentinelWet = SentinelSubmerged;
       if (wet != null && SentinelIndex >= 0 && SentinelIndex < RegionStride)
       {
         for (int g = 0; g < GasCount && !sentinelWet; g++)
@@ -116,6 +142,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int iA = FaceRegionA[fIdx];
         int iB = FaceRegionB[fIdx];
 
+        if (FaceLiquidFlowM3.IsCreated && fIdx < FaceLiquidFlowM3.Length) FaceLiquidFlowM3[fIdx] = 0f;
+
         bool aIsSentinel = iA == SentinelIndex;
         bool bIsSentinel = iB == SentinelIndex;
         if (aIsSentinel && bIsSentinel) continue;
@@ -127,8 +155,19 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           if (!aWet && !bWet) continue;
         }
 
+        // Between two flooding regions (or one and a submerged outdoors) liquid moves as a body of
+        // water, by the pressure at the floor. Nothing rides the air across such a face: rooms are
+        // settled, and a submerged sentinel has no air to carry anything in.
+        if (FloodsAt(iA) && FloodsAt(iB))
+        {
+          FloodFlow(fIdx, iA, iB);
+          continue;
+        }
+
         EntrainCondensed(fIdx, iA, iB);
-        if (FacePortDepthA.IsCreated && !aIsSentinel && !bIsSentinel)
+        // Pumps and valves move liquid too; a submerged outdoors is a liquid reservoir for them
+        // (a sea intake or outfall), an open-air one is not.
+        if (FacePortDepthA.IsCreated && ((!aIsSentinel && !bIsSentinel) || SentinelSubmerged))
           BulkLiquidFlow(fIdx, iA, iB);
       }
     }
@@ -188,8 +227,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float shareB = LiquidShare(iB, FacePortDepthB[fIdx]);
       if (shareA <= 0f && shareB <= 0f) return;
 
-      float pA = PressureKpa[iA];
-      float pB = PressureKpa[iB];
+      float pA = LiquidSidePressure(iA);
+      float pB = LiquidSidePressure(iB);
       float dP = pA - pB;
 
       float pressureVol = 0f;
@@ -201,7 +240,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           float share = forward ? shareA : shareB;
           float vol = LiquidMath.LiquidConductanceM3PerSecPerKpa * perm * math.abs(dP) * share * TimeStep;
 
-          float stiffness = pA / GasVolume(iA) + pB / GasVolume(iB);
+          float stiffness = (iA == SentinelIndex ? 0f : pA / GasVolume(iA))
+                          + (iB == SentinelIndex ? 0f : pB / GasVolume(iB));
           if (stiffness > 1e-6f) vol = math.min(vol, 0.5f * math.abs(dP) / stiffness);
           pressureVol = forward ? vol : -vol;
         }
@@ -212,12 +252,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       {
         int pSrc = dir > 0 ? iA : iB;
         float share = dir > 0 ? shareA : shareB;
-        float back = math.max(0f, PressureKpa[dir > 0 ? iB : iA] - PressureKpa[pSrc]);
-        float maxHead = FaceMaxPumpPressureKpa[fIdx];
-        float scale = maxHead > 0f ? math.max(0f, 1f - back / maxHead) : 1f;
-
-        float uMol = pumpRate * scale * share * TimeStep;
+        float back = math.max(0f, LiquidSidePressure(dir > 0 ? iB : iA) - LiquidSidePressure(pSrc));
         float vm = MeanLiquidMolarVolume(pSrc);
+        float maxPowerW = FaceMaxPumpPowerW.IsCreated ? FaceMaxPumpPowerW[fIdx] : 0f;
+        float limitedRate = SolarWeb.Pneuma.MathA.ThermalMath.LimitLiquidPumpRate(
+            pumpRate, back, vm, FaceMaxPumpPressureKpa[fIdx], maxPowerW);
+
+        float uMol = limitedRate * share * TimeStep;
         float vol = uMol * 1e-6f * vm;
         pumpVol = dir > 0 ? vol : -vol;
       }
@@ -228,30 +269,192 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       int src = totalVol > 0f ? iA : iB;
       int dst = totalVol > 0f ? iB : iA;
 
-      if (IsSettled(src)) return;
+      // Settled rooms keep their puddles, but a floodable room holding more than a puddle can be
+      // pumped or drained like any other body of liquid.
+      if (IsSettled(src) && !(FloodsAt(src) && src != SentinelIndex
+            && LiquidMath.LiquidHeight(LiquidVolumeM3[src], RegionVolumes[src]) >= LiquidMath.MinFloodFlowDepthM))
+        return;
 
       float reg = FaceRegulatorKpa[fIdx];
       if (reg >= 0f && (FaceRegulatorMode[fIdx] == SolarWeb.Pneuma.Data.RegulatorModes.HoldSource
           ? PressureKpa[src] <= reg
           : PressureKpa[dst] >= reg)) return;
 
-      float srcLiquidVol = SourceLiquidVolume(src);
+      bool srcSea = src == SentinelIndex;
+      bool dstSea = dst == SentinelIndex;
+      float srcLiquidVol = srcSea ? float.MaxValue : SourceLiquidVolume(src);
       if (srcLiquidVol <= 0f) return;
 
       float vMove = math.abs(totalVol);
-      vMove = math.min(vMove, 0.5f * srcLiquidVol / FaceCountOf(src));
-      float free = math.max(0f, LiquidMath.MaxLiquidFillFraction * RegionVolumes[dst] - LiquidVolumeM3[dst]);
-      vMove = math.min(vMove, 0.5f * free / FaceCountOf(dst));
+      if (!srcSea) vMove = math.min(vMove, 0.5f * srcLiquidVol / FaceCountOf(src));
+      if (!dstSea)
+      {
+        float maxFill = FloodsAt(dst) ? LiquidMath.MaxFloodFillFraction : LiquidMath.MaxLiquidFillFraction;
+        float free = math.max(0f, maxFill * RegionVolumes[dst] - LiquidVolumeM3[dst] - SolidVolume(dst));
+        vMove = math.min(vMove, 0.5f * free / FaceCountOf(dst));
+      }
       if (vMove <= 0f) return;
 
-      double frac = math.min(1.0, (double)vMove / srcLiquidVol);
+      if (srcSea)
+      {
+        double perCell = vMove / (double)math.max(1e-6f, RegionVolumes[SentinelIndex]);
+        for (int lg = 0; lg < GasCount; lg++)
+        {
+          long cell = SentinelLiquidUMoles.IsCreated ? SentinelLiquidUMoles[lg] : 0L;
+          if (cell <= 0) continue;
+          long n = (long)math.round(cell * perCell);
+          if (n > 0) BookCondensedMove(lg, src, dst, n, liquid: true);
+        }
+      }
+      else
+      {
+        double frac = math.min(1.0, (double)vMove / srcLiquidVol);
+        for (int lg = 0; lg < GasCount; lg++)
+        {
+          long srcLiquid = PreviousLiquidUMoles[(lg * RegionStride) + src];
+          if (srcLiquid <= 0) continue;
+          long n = (long)math.round(srcLiquid * frac);
+          if (n > 0) BookCondensedMove(lg, src, dst, n, liquid: true);
+        }
+      }
+
+      if (FaceLiquidFlowM3.IsCreated && fIdx < FaceLiquidFlowM3.Length)
+        FaceLiquidFlowM3[fIdx] = totalVol > 0f ? vMove : -vMove;
+    }
+
+    /// <summary>
+    /// Pressure a liquid port sees: a region's gas pressure, or for a submerged outdoors the pressure
+    /// at the map's floor (the gas, ceiling-height pressure plus a cell's head of the sea).
+    /// </summary>
+    private float LiquidSidePressure(int region)
+    {
+      if (region == SentinelIndex && SentinelSubmerged)
+        return PressureKpa[region] + LiquidMath.HeadKpa(SentinelLiquidDensityKgM3, LiquidMath.CellHeightM);
+      return PressureKpa[region];
+    }
+
+    /// <summary>
+    /// Liquid flow across an opening between two flooding regions. Map regions are one cell tall and
+    /// their openings (doorways, breaches, leaky walls) run floor to ceiling, so the drive is the
+    /// difference in pressure at the floor: each side's gas pressure plus the head of the liquid
+    /// standing on it. A submerged sentinel stands full height at its gas (ceiling) pressure, which
+    /// makes its floor pressure the ambient surface pressure plus the full depth of the liquid.
+    ///
+    /// The rate is an orifice law through the wetted part of the opening, then capped at half the
+    /// volume that would equalise the two floor pressures (head stiffness plus compression of the
+    /// trapped gas), so levels converge without overshoot; and, as for every other condensed move,
+    /// at half the source's liquid and half the destination's free volume, shared across faces.
+    /// </summary>
+    private void FloodFlow(int fIdx, int iA, int iB)
+    {
+      if (!FaceGasPermeability.IsCreated) return;
+      float perm = FaceGasPermeability[fIdx];
+      if (perm <= 0f) return;
+
+      bool aSent = iA == SentinelIndex;
+      bool bSent = iB == SentinelIndex;
+
+      float rhoA = aSent ? SentinelLiquidDensityKgM3 : LiquidDensity(iA);
+      float rhoB = bSent ? SentinelLiquidDensityKgM3 : LiquidDensity(iB);
+      // The surface each side presents: liquid plus any ice in it. The floor carries the weight of
+      // both; ice floats, so it presses down exactly as the water it displaces would.
+      float hA = aSent ? LiquidMath.CellHeightM : LiquidMath.CondensedLevel(LiquidVolumeM3[iA], SolidVolume(iA), RegionVolumes[iA]);
+      float hB = bSent ? LiquidMath.CellHeightM : LiquidMath.CondensedLevel(LiquidVolumeM3[iB], SolidVolume(iB), RegionVolumes[iB]);
+
+      float floorA = PressureKpa[iA] + (aSent ? LiquidMath.HeadKpa(rhoA, hA) : FloorHead(iA));
+      float floorB = PressureKpa[iB] + (bSent ? LiquidMath.HeadKpa(rhoB, hB) : FloorHead(iB));
+      float dP = floorA - floorB;
+      if (dP == 0f) return;
+
+      bool forward = dP > 0f;
+      int src = forward ? iA : iB;
+      int dst = forward ? iB : iA;
+      bool srcSent = forward ? aSent : bSent;
+      bool dstSent = forward ? bSent : aSent;
+      float hSrc = forward ? hA : hB;
+      float hDst = forward ? hB : hA;
+      float rho = forward ? rhoA : rhoB;
+
+      // A puddle does not flow: below this depth the source's liquid stays where it lies. Only liquid
+      // counts; ice under or in it is not something that can pour.
+      if (!srcSent && LiquidMath.LiquidHeight(LiquidVolumeM3[src], RegionVolumes[src]) < LiquidMath.MinFloodFlowDepthM) return;
+
+      // Only the part of the opening below the higher of the two levels passes liquid.
+      float wetted = math.saturate(math.max(hSrc, hDst) / LiquidMath.CellHeightM);
+      float absDP = math.abs(dP);
+      float vol = LiquidMath.OrificeVolume(perm * wetted, absDP, rho, TimeStep);
+
+      float faces = math.max(srcSent ? 1f : FaceCountOf(src), dstSent ? 1f : FaceCountOf(dst));
+      float stiffness = (srcSent ? 0f : FloorStiffness(src, rho)) + (dstSent ? 0f : FloorStiffness(dst, rho));
+      if (stiffness > 1e-12f) vol = math.min(vol, 0.5f * absDP / stiffness / faces);
+
+      float srcLiquidVol = srcSent ? 0f : SourceLiquidVolume(src);
+      if (!srcSent)
+      {
+        if (srcLiquidVol <= 0f) return;
+        vol = math.min(vol, 0.5f * srcLiquidVol / FaceCountOf(src));
+      }
+      if (!dstSent)
+      {
+        float free = math.max(0f, LiquidMath.MaxFloodFillFraction * RegionVolumes[dst] - LiquidVolumeM3[dst] - SolidVolume(dst));
+        vol = math.min(vol, 0.5f * free / FaceCountOf(dst));
+      }
+      if (vol <= 1e-9f) return;
+
+      if (srcSent)
+      {
+        // The outdoors is unbounded: draw the covering liquid's composition, per cell volume.
+        float cellVolume = math.max(1e-6f, RegionVolumes[SentinelIndex]);
+        double perCell = vol / (double)cellVolume;
+        for (int lg = 0; lg < GasCount; lg++)
+        {
+          long cell = SentinelLiquidUMoles.IsCreated ? SentinelLiquidUMoles[lg] : 0L;
+          if (cell <= 0) continue;
+          long n = (long)math.round(cell * perCell);
+          if (n > 0) BookCondensedMove(lg, src, dst, n, liquid: true);
+        }
+      }
+      else
+      {
+        double frac = math.min(1.0, (double)vol / srcLiquidVol);
+        for (int lg = 0; lg < GasCount; lg++)
+        {
+          long srcLiquid = PreviousLiquidUMoles[(lg * RegionStride) + src];
+          if (srcLiquid <= 0) continue;
+          long n = (long)math.round(srcLiquid * frac);
+          if (n > 0) BookCondensedMove(lg, src, dst, n, liquid: true);
+        }
+      }
+
+      if (FaceLiquidFlowM3.IsCreated && fIdx < FaceLiquidFlowM3.Length)
+        FaceLiquidFlowM3[fIdx] = forward ? vol : -vol;
+    }
+
+    /// <summary>
+    /// kPa of floor-pressure rise per m^3 of liquid added to a region: the head of the deeper column
+    /// plus the compression of the gas the liquid displaces.
+    /// </summary>
+    private float FloorStiffness(int region, float rho)
+    {
+      float volume = math.max(1e-6f, RegionVolumes[region]);
+      float head = rho * LiquidMath.GravityMS2 * (LiquidMath.CellHeightM / volume) * 1e-3f;
+      float gas = PressureKpa[region] / math.max(1e-6f, GasVolume(region));
+      return head + gas;
+    }
+
+    /// <summary>Density (kg/m^3) of a region's liquid, from its composition; water when it holds none.</summary>
+    private float LiquidDensity(int region)
+    {
+      double massKg = 0, volume = 0;
       for (int lg = 0; lg < GasCount; lg++)
       {
-        long srcLiquid = PreviousLiquidUMoles[(lg * RegionStride) + src];
-        if (srcLiquid <= 0) continue;
-        long n = (long)math.round(srcLiquid * frac);
-        if (n > 0) BookCondensedMove(lg, src, dst, n, liquid: true);
+        long l = PreviousLiquidUMoles[(lg * RegionStride) + region];
+        if (l <= 0) continue;
+        double moles = l * 1e-6;
+        massKg += moles * MolarMass[lg] * 1e-3;
+        volume += moles * LiquidMolarVolume[lg];
       }
+      return volume > 0 ? (float)(massKg / volume) : LiquidMath.DefaultLiquidDensityKgM3;
     }
 
     private void BookCondensedMove(int lg, int src, int dst, long n, bool liquid)
@@ -300,17 +503,39 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
     private float LiquidShare(int region, float portDepth)
     {
+      if (region == SentinelIndex) return SentinelSubmerged ? 1f : 0f;
       float volume = RegionVolumes[region];
       float liquidVolume = LiquidVolumeM3[region];
       if (liquidVolume <= 0f || volume <= 1e-6f) return 0f;
 
-      bool pooled = RetainsLiquidPool.IsCreated && RetainsLiquidPool[region] != 0;
+      // Vessels and flooding rooms hold their liquid as a pool: a port draws it only when under it.
+      // Ice in the pool lifts the surface, so it counts toward covering the port.
+      bool pooled = (RetainsLiquidPool.IsCreated && RetainsLiquidPool[region] != 0) || FloodsAt(region);
       return pooled
-        ? LiquidMath.Submergence(liquidVolume, volume, portDepth)
+        ? LiquidMath.Submergence(liquidVolume + SolidVolume(region), volume, portDepth)
         : math.saturate(liquidVolume / volume);
     }
 
-    private float GasVolume(int region) => LiquidMath.GasVolume(RegionVolumes[region], LiquidVolumeM3[region]);
+    private float GasVolume(int region) => LiquidMath.GasVolume(RegionVolumes[region], LiquidVolumeM3[region] + SolidVolume(region));
+
+    private float SolidVolume(int region) =>
+        SolidVolumeM3.IsCreated && region < SolidVolumeM3.Length ? math.max(0f, SolidVolumeM3[region]) : 0f;
+
+    /// <summary>
+    /// Floor pressure (kPa) of a region's condensed contents: the weight of its liquid and ice over
+    /// its floor. With no ice this equals the liquid's density times its height.
+    /// </summary>
+    private float FloorHead(int region)
+    {
+      double massKg = 0;
+      for (int lg = 0; lg < GasCount; lg++)
+      {
+        int slot = (lg * RegionStride) + region;
+        long n = math.max(0L, PreviousLiquidUMoles[slot]) + math.max(0L, PreviousSolidUMoles[slot]);
+        if (n > 0) massKg += n * 1e-9 * MolarMass[lg];
+      }
+      return LiquidMath.FloorHeadKpa((float)massKg, RegionVolumes[region]);
+    }
 
     private float SourceLiquidVolume(int region)
     {

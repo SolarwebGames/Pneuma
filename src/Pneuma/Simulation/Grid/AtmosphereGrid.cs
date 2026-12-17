@@ -19,6 +19,18 @@ namespace SolarWeb.Pneuma.Grid
 
     public ExternalEnvironment AmbientEnvironment = null!;
 
+    /// <summary>True when the outdoors is a liquid body rather than open air. See ExternalEnvironment.IsSubmerged.</summary>
+    public bool SentinelSubmerged => AmbientEnvironment != null && AmbientEnvironment.IsSubmerged;
+
+    /// <summary>
+    /// Radiative sky sink temperature (K) for outdoor <c>RadiatorFaceType</c> faces when &gt; 0.
+    /// Models an edge-on, low-α/high-ε spacecraft radiator radiating to the shadowed orbital sky
+    /// (planet IR + deep space + daytime planetary albedo) while sunlit hulls, outdoor tanks and
+    /// bare pipes still use <c>TemperatureK[SentinelRegionIndex]</c>. When &lt;= 0 (atmospheric
+    /// maps), radiator faces fall back to <c>TemperatureK[SentinelRegionIndex]</c>.
+    /// </summary>
+    public float RadiatorSkyTemperatureK;
+
     public int SimCellCount;
     public int WorldCellCount;
     public int SimRegionCount;         // number of static regions built from the map
@@ -44,10 +56,14 @@ namespace SolarWeb.Pneuma.Grid
     /// </summary>
     public int SentinelRegionIndex;
 
+    /// <summary>Advances once per tick's advective pass; stamps RegionPhysicsBuffer.AdvectedNetUMoles.</summary>
+    public int AdvectionStamp;
+
     public int GasCount;
 
     /// <summary>Per gas, liquid molar volume (m^3/mol), for RecalculateRegionPressure's gas volume.</summary>
     public float[] GasLiquidMolarVolume = System.Array.Empty<float>();
+    public float[] GasSolidMolarVolume = System.Array.Empty<float>();
     public int MapWidth;
     public int MapHeight;
     public int Stride;
@@ -116,7 +132,19 @@ namespace SolarWeb.Pneuma.Grid
         }
       }
       if (RegionPhysicsBuffer.LiquidVolumeM3.IsCreated) RegionPhysicsBuffer.LiquidVolumeM3[regionIdx] = liquidVolume;
-      double gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, liquidVolume);
+
+      // Ice takes its own (larger) volume from the gas too.
+      float solidVolume = 0f;
+      if (SolidComposition.uMoles.IsCreated)
+      {
+        for (int g = 0; g < GasCount && g < GasSolidMolarVolume.Length; g++)
+        {
+          long s = SolidComposition.uMoles[GetRegionUMoleIndex(g, regionIdx)];
+          if (s > 0) solidVolume += s * 1e-6f * GasSolidMolarVolume[g];
+        }
+      }
+      if (RegionPhysicsBuffer.SolidVolumeM3.IsCreated) RegionPhysicsBuffer.SolidVolumeM3[regionIdx] = solidVolume;
+      double gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, liquidVolume + solidVolume);
 
       double moles = totalUMoles / 1e6;
       double pressurePa = (moles * SolarWeb.Pneuma.Constants.AtmosphereConstants.R * RegionPhysicsBuffer.TemperatureK[regionIdx]) / gasVolume;

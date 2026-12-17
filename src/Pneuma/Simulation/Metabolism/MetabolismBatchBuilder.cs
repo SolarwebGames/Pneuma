@@ -349,6 +349,7 @@ namespace SolarWeb.Pneuma.Metabolism
 
       batch.ExternalGasSource = new IGasProvider?[batch.Capacity];
       batch.HasExternalSupply = new NativeArray<bool>(batch.Capacity, Allocator.Persistent);
+      batch.BreathingMode = new NativeArray<byte>(batch.Capacity, Allocator.Persistent); // all Air
       batch.ExternalLungSupply = new NativeArray<long>(batch.Capacity * batch.GasCount, Allocator.Persistent);
       batch.ExternalNetConsumed = new NativeArray<long>(batch.Capacity * batch.GasCount, Allocator.Persistent);
       batch.Metabolizers = new IMetabolizer?[batch.Capacity];

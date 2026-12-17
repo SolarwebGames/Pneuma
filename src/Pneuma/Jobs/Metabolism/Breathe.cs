@@ -34,6 +34,55 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
     [ReadOnly] public NativeArray<long> ExternalLungSupply;
     [NativeDisableParallelForRestriction] public NativeArray<long> ExternalNetConsumed;
 
+    // ── Breathing under liquid (optional: unassigned means everyone breathes air) ──────────
+    /// <summary>[entityIdx] BreathingModes value. See MetabolismBatch.BreathingMode.</summary>
+    [ReadOnly] public NativeArray<byte> BreathingMode;
+    /// <summary>Region liquid (gas-major, like RegionUMoles): what gills ventilate.</summary>
+    [ReadOnly] public NativeArray<long> RegionLiquidUMoles;
+    /// <summary>Per gas, µmol of the covering liquid in one sentinel cell (submerged outdoors).</summary>
+    [ReadOnly] public NativeArray<long> SentinelLiquidUMoles;
+    /// <summary>Per gas, Henry solubility (mol/kg/atm); 0 for a species that does not dissolve as a gas.</summary>
+    [ReadOnly] public NativeArray<float> HenrySolubility;
+    /// <summary>Per gas, solid solubility (mol/kg); nonzero marks a dissolved solid, not solvent.</summary>
+    [ReadOnly] public NativeArray<float> Solubility;
+    [ReadOnly] public NativeArray<float> MolarMass;
+
+    private bool CanBreatheWater => BreathingMode.IsCreated && HenrySolubility.IsCreated && MolarMass.IsCreated
+                                    && Solubility.IsCreated && (RegionLiquidUMoles.IsCreated || SentinelLiquidUMoles.IsCreated);
+
+    private long LiquidAt(int g, int rIdx)
+    {
+      if (rIdx == SentinelRegionIndex)
+        return SentinelLiquidUMoles.IsCreated ? SentinelLiquidUMoles[g] : 0L;
+      return RegionLiquidUMoles.IsCreated ? RegionLiquidUMoles[g * RegionStride + rIdx] : 0L;
+    }
+
+    /// <summary>Mass (kg) of solvent in a region's liquid: everything that is neither a dissolved gas nor a dissolved solid.</summary>
+    private double SolventKg(int rIdx)
+    {
+      double kg = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        if (HenrySolubility[g] > 0f || Solubility[g] > 0f) continue;
+        long n = LiquidAt(g, rIdx);
+        if (n > 0) kg += n * 1e-6 * MolarMass[g] * 1e-3;
+      }
+      return kg;
+    }
+
+    /// <summary>
+    /// Partial pressure (kPa) a dissolved gas would hold over the liquid: its molality over its Henry
+    /// solubility (which GasRegistry stores per kPa). What a gill "sees", in the same terms a lung
+    /// sees a gas mix.
+    /// </summary>
+    private double DissolvedPartialKpa(int g, int rIdx, double solventKg)
+    {
+      float h = HenrySolubility[g];
+      if (h <= 0f || solventKg <= 0) return 0;
+      long n = LiquidAt(g, rIdx);
+      return n > 0 ? (n * 1e-6 / solventKg) / h : 0;
+    }
+
     public unsafe void Execute(int blockIdx)
     {
       int entityBase = blockIdx * BlockSize;
@@ -50,6 +99,9 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       long* targetMoles = stackalloc long[BlockSize];
       float* invTotalAtmo = stackalloc float[BlockSize];
       float* invTotalLung = stackalloc float[BlockSize];
+      byte* mode = stackalloc byte[BlockSize];
+      double* solventKg = stackalloc double[BlockSize];
+      bool waterCapable = CanBreatheWater;
 
       // totalLungMoles is an accumulator — must be zeroed before Phase 2.
       // All other arrays are fully written in Phase 1 before being read.
@@ -74,8 +126,39 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         regIdx[lane] = rIdx;
         isSentinel[lane] = (rIdx == SentinelRegionIndex);
         useExternal[lane] = HasExternalSupply[e];
+        mode[lane] = BreathingMode.IsCreated ? BreathingMode[e] : BreathingModes.Air;
+        // A sealed supply (helmet and tank) works anywhere: it overrides holding breath and gills.
+        if (useExternal[lane]) mode[lane] = BreathingModes.Air;
+        if (mode[lane] == BreathingModes.Water && !waterCapable) mode[lane] = BreathingModes.BreathHold;
+        solventKg[lane] = 0;
 
-        if (useExternal[lane])
+        if (mode[lane] == BreathingModes.Water)
+        {
+          // Gills: the medium is the liquid's dissolved gases, as the partial pressures they hold.
+          double solvent = SolventKg(rIdx);
+          double totalKpa = 0;
+          if (solvent > 0)
+            for (int g = 0; g < GasCount; g++) totalKpa += DissolvedPartialKpa(g, rIdx, solvent);
+          if (totalKpa <= 0) mode[lane] = BreathingModes.BreathHold; // gills in air, or in a dry room
+          else
+          {
+            solventKg[lane] = solvent;
+            totalAtmoMoles[lane] = (long)(totalKpa * 1e6); // a normaliser for the medium's fractions
+            // Scaled to one atmosphere, as a lung's medium is. The total was in kPa but read as
+            // atm, so gills in sea water breathed at the 10x clamp.
+            pressureMult[lane] = math.clamp((float)(totalKpa / 101.325), 0f, 10f);
+          }
+        }
+
+        if (mode[lane] != BreathingModes.Air)
+        {
+          if (mode[lane] == BreathingModes.BreathHold)
+          {
+            totalAtmoMoles[lane] = 0;
+            pressureMult[lane] = 0f;
+          }
+        }
+        else if (useExternal[lane])
         {
           long extTotal = 0;
           for (int g = 0; g < GasCount; g++)
@@ -90,7 +173,9 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         }
 
         invTotalAtmo[lane] = totalAtmoMoles[lane] > 1 ? 1.0f / totalAtmoMoles[lane] : 0f;
-        ventilateAmt[lane] = (long)(Props.VentilationRate * TimeStep * LungEfficiencies[e]);
+        ventilateAmt[lane] = mode[lane] == BreathingModes.BreathHold
+            ? 0L
+            : (long)(Props.VentilationRate * TimeStep * LungEfficiencies[e]);
       }
 
       // ── Phase 2: Accumulate totalLungMoles per lane (contiguous — Burst SIMD) ──
@@ -123,9 +208,19 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
             continue;
           }
 
+          if (mode[lane] == BreathingModes.BreathHold)
+          {
+            // Nothing in, nothing out: the lungs keep what they hold for the blood to use up.
+            EntityLungNetFlux[gasBase + lane] = 0;
+            continue;
+          }
+
+          bool gills = mode[lane] == BreathingModes.Water;
           long atmoMolesForGas = useExternal[lane]
               ? ExternalLungSupply[gasBase + lane]
-              : RegionUMoles[g * RegionStride + regIdx[lane]];
+              : gills
+                  ? (long)(DissolvedPartialKpa(g, regIdx[lane], solventKg[lane]) * 1e6)
+                  : RegionUMoles[g * RegionStride + regIdx[lane]];
 
           float atmoFrac = atmoMolesForGas * invTotalAtmo[lane];
 
@@ -146,6 +241,9 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
           long fillGap = math.max(0L, targetMoles[lane] - totalLungMoles[lane]);
           long gapFillAmt = (long)(fillGap * atmoFrac);
           long inhaleAmt = (long)(ventilateAmt[lane] * atmoFrac) + gapFillAmt;
+          // Gills can only take what is actually dissolved in a finite body of liquid.
+          if (gills && !isSentinel[lane])
+            inhaleAmt = math.min(inhaleAmt, LiquidAt(g, regIdx[lane]) + exhaustAmt);
 
           long netToAtmosphere = exhaustAmt - inhaleAmt;
 

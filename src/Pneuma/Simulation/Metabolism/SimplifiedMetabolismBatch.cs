@@ -56,6 +56,13 @@ namespace SolarWeb.Pneuma.Metabolism
     public NativeArray<float> AnimalPressureResistance;
     public NativeArray<float> AnimalVacuumResistance;
     public NativeArray<int> WorldIndices;
+
+    /// <summary>
+    /// Per animal, what it breathes this step (see <see cref="BreathingModes"/>), set by the host from
+    /// where its head is. An animal holding its breath under liquid neither breathes nor is harmed by
+    /// the gas around it; the host's drowning covers it instead.
+    /// </summary>
+    public NativeArray<byte> BreathingMode;
     public IMetabolizer?[] Metabolizers = null!;
 
     public SimplifiedMetabolismBatch(MetabolismState state, int batchIndex, GasMetabolism template, int initialCapacity, GasRegistry gasRegistry, AtomicRegistry atomicRegistry, ExchangerBuffer exchangerBuffer)
@@ -189,6 +196,7 @@ namespace SolarWeb.Pneuma.Metabolism
       AnimalPressureResistance = new NativeArray<float>(Capacity, Allocator.Persistent);
       AnimalVacuumResistance = new NativeArray<float>(Capacity, Allocator.Persistent);
       WorldIndices = new NativeArray<int>(Capacity, Allocator.Persistent);
+      BreathingMode = new NativeArray<byte>(Capacity, Allocator.Persistent);
       ExchangerPersistentIds = new NativeArray<int>(Capacity * 2, Allocator.Persistent);
       Metabolizers = new IMetabolizer?[Capacity];
 
@@ -207,6 +215,7 @@ namespace SolarWeb.Pneuma.Metabolism
       AnimalRadiationResistance[idx] = 0f;
       AnimalPressureResistance[idx] = 0f;
       AnimalVacuumResistance[idx] = 0f;
+      BreathingMode[idx] = BreathingModes.Air;
 
       int o2PId = VitalGasId >= 0
         ? exchangerBuffer.Add(VitalGasId, -VitalConsumptionRateUMol, 0, metabolizer, SampleRate)
@@ -241,6 +250,7 @@ namespace SolarWeb.Pneuma.Metabolism
         AnimalPressureResistance[entityIdx] = AnimalPressureResistance[lastIdx];
         AnimalVacuumResistance[entityIdx] = AnimalVacuumResistance[lastIdx];
         WorldIndices[entityIdx] = WorldIndices[lastIdx];
+        BreathingMode[entityIdx] = BreathingMode[lastIdx];
         ExchangerPersistentIds[entityIdx * 2 + 0] = ExchangerPersistentIds[lastIdx * 2 + 0];
         ExchangerPersistentIds[entityIdx * 2 + 1] = ExchangerPersistentIds[lastIdx * 2 + 1];
         Metabolizers[entityIdx] = Metabolizers[lastIdx];
@@ -358,6 +368,7 @@ namespace SolarWeb.Pneuma.Metabolism
       Resize(ref AnimalPressureResistance, newCap);
       Resize(ref AnimalVacuumResistance, newCap);
       Resize(ref WorldIndices, newCap);
+      Resize(ref BreathingMode, newCap);
       ResizeExchangerIds(ref ExchangerPersistentIds, newCap);
       Array.Resize(ref Metabolizers, newCap);
       Capacity = newCap;
@@ -398,6 +409,7 @@ namespace SolarWeb.Pneuma.Metabolism
       AnimalPressureResistance.SafeDispose();
       AnimalVacuumResistance.SafeDispose();
       WorldIndices.SafeDispose();
+      BreathingMode.SafeDispose();
       ExchangerPersistentIds.SafeDispose();
     }
   }

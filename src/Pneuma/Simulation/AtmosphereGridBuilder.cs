@@ -34,6 +34,9 @@ namespace SolarWeb.Pneuma.Simulation
       newGrid.GasLiquidMolarVolume = new float[newGrid.GasCount];
       for (int g = 0; g < newGrid.GasCount && g < gasRegistry.GasData.LiquidMolarVolume.Length; g++)
         newGrid.GasLiquidMolarVolume[g] = gasRegistry.GasData.LiquidMolarVolume[g];
+      newGrid.GasSolidMolarVolume = new float[newGrid.GasCount];
+      for (int g = 0; g < newGrid.GasCount && g < gasRegistry.GasData.SolidMolarVolume.Length; g++)
+        newGrid.GasSolidMolarVolume[g] = gasRegistry.GasData.SolidMolarVolume[g];
 
       newGrid.Stride = (newGrid.SimCellCount + 1 + 15) & ~15;
       newGrid.RegionStride = (totalRegions + 1 + 15) & ~15; // includes sentinel
@@ -105,6 +108,8 @@ namespace SolarWeb.Pneuma.Simulation
         NativeArray<float>.Copy(config.CellMinColDia, topo.CellMinColDia, n);
         NativeArray<float>.Copy(config.CellMaxColDia, topo.CellMaxColDia, n);
         NativeArray<float>.Copy(config.CellPumpRate, topo.CellPumpRate, n);
+        if (config.CellPumpPowerW != null) NativeArray<float>.Copy(config.CellPumpPowerW, topo.CellPumpPowerW, n);
+        if (config.CellPumpMaxHeadKpa != null) NativeArray<float>.Copy(config.CellPumpMaxHeadKpa, topo.CellPumpMaxHeadKpa, n);
         NativeArray<sbyte>.Copy(config.CellFlowDirX, topo.CellFlowDirX, n);
         NativeArray<sbyte>.Copy(config.CellFlowDirZ, topo.CellFlowDirZ, n);
         NativeArray<byte>.Copy(config.CellFlags, topo.CellFlags, n);
@@ -163,6 +168,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionPhysicsBuffer.PreviousTemperatureK[i] = regionData.TemperatureK;
         newGrid.RegionStates.RegionToRoomID[i] = regionData.RoomID;
         newGrid.RegionPhysicsBuffer.SettledCondensate[i] = regionData.SettledCondensate ? (byte)1 : (byte)0;
+        newGrid.RegionPhysicsBuffer.Floodable[i] = regionData.Floodable ? (byte)1 : (byte)0;
         float totalVolume = 0;
 
         int minX = int.MaxValue, minZ = int.MaxValue;
@@ -207,6 +213,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionFaceBuffer.FaceFlowDirection[f] = link.FlowDirection;
         newGrid.RegionFaceBuffer.FaceActivePumpRate[f] = link.ActivePumpRate;
         newGrid.RegionFaceBuffer.FaceMaxPumpPressureKpa[f] = link.MaxPumpPressureKpa;
+        newGrid.RegionFaceBuffer.FaceMaxPumpPowerW[f] = link.MaxPumpPowerW;
         newGrid.RegionFaceBuffer.FaceRegulatorKpa[f] = link.RegulatorKpa;
         newGrid.RegionFaceBuffer.FaceRegulatorMode[f] = link.RegulatorMode;
         newGrid.RegionFaceBuffer.FacePortDepthA[f] = link.PortDepthA;
@@ -287,6 +294,10 @@ namespace SolarWeb.Pneuma.Simulation
           CellMinColDia = newGrid.TopologyBuffer.CellMinColDia,
           CellMaxColDia = newGrid.TopologyBuffer.CellMaxColDia,
           CellPumpRate = newGrid.TopologyBuffer.CellPumpRate,
+          CellPumpPowerW = newGrid.TopologyBuffer.CellPumpPowerW,
+          CellPumpMaxHeadKpa = newGrid.TopologyBuffer.CellPumpMaxHeadKpa,
+          FaceMaxPumpPowerW = newGrid.RegionFaceBuffer.FaceMaxPumpPowerW,
+          FaceMaxPumpPressureKpa = newGrid.RegionFaceBuffer.FaceMaxPumpPressureKpa,
           CellFlowDirX = newGrid.TopologyBuffer.CellFlowDirX,
           CellFlowDirZ = newGrid.TopologyBuffer.CellFlowDirZ,
           CellFlags = newGrid.TopologyBuffer.CellFlags,
@@ -648,6 +659,7 @@ namespace SolarWeb.Pneuma.Simulation
         grid.RegionPhysicsBuffer.InternalMassThermalConductance[i] = 0f;
         grid.RegionPhysicsBuffer.RetainsLiquidPool[i] = 0;
         grid.RegionPhysicsBuffer.SettledCondensate[i] = 0;
+        grid.RegionPhysicsBuffer.Floodable[i] = 0;
       }
     }
 

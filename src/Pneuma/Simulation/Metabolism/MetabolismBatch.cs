@@ -104,6 +104,11 @@ namespace SolarWeb.Pneuma.Metabolism
 
     public IGasProvider?[] ExternalGasSource = null!;
     public NativeArray<bool> HasExternalSupply;     // [entityIdx]
+    /// <summary>
+    /// [entityIdx] How the entity breathes this tick: a <see cref="BreathingModes"/> value. Set by the
+    /// host each tick from where the entity's head is (in air or under liquid) and what it can breathe.
+    /// </summary>
+    public NativeArray<byte> BreathingMode;
     public NativeArray<long> ExternalLungSupply;    // [entityIdx * GasCount + gasId]
     public NativeArray<long> ExternalNetConsumed;   // [entityIdx * GasCount + gasId]
     public IMetabolizer?[] Metabolizers = null!;
@@ -167,37 +172,94 @@ namespace SolarWeb.Pneuma.Metabolism
             && state.RegionPhysicsBuffer.RegionVolumes[regIdx] > 0f);
       if (!hasVolume) return 0f;
 
-      float danger = 0f;
+      float[] fractions = DangerScratch();
+      if (state.RegionGasComposition.TotalUMoles.IsCreated && state.RegionGasComposition.uMoles.IsCreated)
+      {
+        long totalUMoles = state.RegionGasComposition.TotalUMoles[regIdx];
+        float invTotal = totalUMoles > 0 ? 1.0f / (float)totalUMoles : 0f;
+        for (int g = 0; g < GasCount; g++)
+          fractions[g] = totalUMoles > 0 ? state.RegionGasComposition.uMoles[g * state.RegionStride + regIdx] * invTotal : 0f;
+      }
+      return ScoreDanger(state.RegionGasComposition.PressureKpa[regIdx], fractions);
+    }
 
-      float pressure = state.RegionGasComposition.PressureKpa[regIdx];
+    /// <summary>
+    /// The same danger for a gill breathing a region's liquid (or, at the sentinel, the sea): its
+    /// medium is the partial pressures the dissolved gases hold over the liquid, molality over Henry
+    /// solubility, exactly what the Breathe job feeds gills. The pressure and every gas threshold
+    /// are then judged as for air, so water short of dissolved oxygen, or carrying a dissolved
+    /// toxin, is as dangerous to a gill as the same partial pressures would be to a lung. Liquid
+    /// with nothing dissolved is full danger: there is nothing to breathe.
+    /// </summary>
+    public float ComputeDissolvedDangerDirect(AtmosphereGrid state, in GasDataBuffer data, int regIdx)
+    {
+      if (state == null || regIdx < 0 || regIdx >= state.RegionGasComposition.PressureKpa.Length) return 0f;
+      bool isSentinel = regIdx == state.SentinelRegionIndex;
+      var sea = state.AmbientEnvironment.LiquidUMolesInOneCell;
+
+      long Liquid(int g) => isSentinel
+          ? (sea.IsCreated && g < sea.Length ? sea[g] : 0L)
+          : state.LiquidComposition.uMoles[g * state.RegionStride + regIdx];
+
+      double solventKg = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        if (data.HenrySolubility[g] > 0f || data.Solubility[g] > 0f) continue;
+        long n = Liquid(g);
+        if (n > 0) solventKg += n * 1e-6 * data.MolarMass[g] * 1e-3;
+      }
+      if (solventKg <= 0) return 1f;
+
+      float[] fractions = DangerScratch();
+      double totalKpa = 0;
+      for (int g = 0; g < GasCount; g++)
+      {
+        float h = data.HenrySolubility[g]; // mol/kg per kPa
+        long n = h > 0f ? Liquid(g) : 0L;
+        double kpa = n > 0 ? n * 1e-6 / solventKg / h : 0;
+        fractions[g] = (float)kpa;
+        totalKpa += kpa;
+      }
+      if (totalKpa <= 0) return 1f;
+      for (int g = 0; g < GasCount; g++) fractions[g] = (float)(fractions[g] / totalKpa);
+      // The dissolved total is not the pressure on the body (depth stress is judged apart), so only
+      // the medium's composition counts here.
+      return ScoreDanger((float)totalKpa, fractions, judgePressure: false);
+    }
+
+    private float[]? dangerScratch;
+    private float[] DangerScratch()
+    {
+      if (dangerScratch == null || dangerScratch.Length < GasCount) dangerScratch = new float[GasCount];
+      return dangerScratch;
+    }
+
+    /// <summary>Danger, 0..1, of breathing a medium at <paramref name="pressure"/> kPa with these mole fractions.</summary>
+    private float ScoreDanger(float pressure, float[] fractions, bool judgePressure = true)
+    {
+      float danger = 0f;
       var criteria = DangerCriteria;
-      if (pressure < criteria.MinPressure)
+      if (judgePressure && pressure < criteria.MinPressure)
       {
         float range = criteria.MinPressure - criteria.MinPressureFullDanger;
         danger = math.max(danger, math.saturate((criteria.MinPressure - pressure) / math.max(0.001f, range)));
       }
-      else if (pressure > criteria.MaxPressure)
+      else if (judgePressure && pressure > criteria.MaxPressure)
       {
         float range = criteria.MaxPressureFullDanger - criteria.MaxPressure;
         danger = math.max(danger, math.saturate((pressure - criteria.MaxPressure) / math.max(0.001f, range)));
       }
 
-      if (GasDangerThresholds.IsCreated && state.RegionGasComposition.TotalUMoles.IsCreated
-          && state.RegionGasComposition.uMoles.IsCreated)
+      if (GasDangerThresholds.IsCreated)
       {
-        long totalUMoles = state.RegionGasComposition.TotalUMoles[regIdx];
-        float invTotal = totalUMoles > 0 ? 1.0f / (float)totalUMoles : 0f;
-        int stride = state.RegionStride;
         ulong checkMask = RelevantGasMask;
-
         while (checkMask != 0)
         {
           int g = math.tzcnt(checkMask);
           checkMask &= ~(1UL << g);
           if (g >= GasCount || g >= GasDangerThresholds.Length) continue;
 
-          long gasUMol = totalUMoles > 0 ? state.RegionGasComposition.uMoles[g * stride + regIdx] : 0L;
-          float currentFrac = gasUMol * invTotal;
+          float currentFrac = fractions[g];
           var threshold = GasDangerThresholds[g];
 
           if (currentFrac < threshold.MinFraction)
@@ -254,6 +316,7 @@ namespace SolarWeb.Pneuma.Metabolism
         }
       }
       EntityLungEfficiency[entityIdx] = 1.0f;
+      if (BreathingMode.IsCreated) BreathingMode[entityIdx] = BreathingModes.Air;
       EntityPlasmaExchangeEfficiency[entityIdx] = 1.0f;
       EntityPlasmaFiltrationEfficiency[entityIdx] = 1.0f;
       TotalFreePlasma[entityIdx] = 0;
@@ -278,6 +341,7 @@ namespace SolarWeb.Pneuma.Metabolism
         AllostericSums[entityIdx] = AllostericSums[lastIdx];
         BohrShifts[entityIdx] = BohrShifts[lastIdx];
         EntityLungEfficiency[entityIdx] = EntityLungEfficiency[lastIdx];
+        if (BreathingMode.IsCreated) BreathingMode[entityIdx] = BreathingMode[lastIdx];
         EntityPlasmaExchangeEfficiency[entityIdx] = EntityPlasmaExchangeEfficiency[lastIdx];
         EntityPlasmaFiltrationEfficiency[entityIdx] = EntityPlasmaFiltrationEfficiency[lastIdx];
         for (int g = 0; g < GasCount; g++)
@@ -399,6 +463,7 @@ namespace SolarWeb.Pneuma.Metabolism
       }
       Array.Resize(ref ExternalGasSource, newCapacity);
       ResizeLinear(ref HasExternalSupply, oldCapacity, newCapacity);
+      ResizeLinear(ref BreathingMode, oldCapacity, newCapacity);
       ResizeContiguousGases(ref ExternalLungSupply, oldCapacity, newCapacity);
       ResizeContiguousGases(ref ExternalNetConsumed, oldCapacity, newCapacity);
       Array.Resize(ref Metabolizers, newCapacity);
@@ -450,7 +515,7 @@ namespace SolarWeb.Pneuma.Metabolism
       EntityLungEfficiency.SafeDispose(); EntityPlasmaExchangeEfficiency.SafeDispose(); EntityPlasmaFiltrationEfficiency.SafeDispose();
       SubGasIds.SafeDispose(); SubThresholds.SafeDispose(); SubHysteresis.SafeDispose(); SubIsExcess.SafeDispose();
       SubIsPlasma.SafeDispose(); StageActive.SafeDispose(); StageJustTriggered.SafeDispose(); StageJustReset.SafeDispose();
-      GasDangerThresholds.SafeDispose(); HasExternalSupply.SafeDispose(); ExternalLungSupply.SafeDispose(); ExternalNetConsumed.SafeDispose();
+      GasDangerThresholds.SafeDispose(); HasExternalSupply.SafeDispose(); BreathingMode.SafeDispose(); ExternalLungSupply.SafeDispose(); ExternalNetConsumed.SafeDispose();
     }
 
     public int GetGasIndex(int entityIdx, int gasIdx)

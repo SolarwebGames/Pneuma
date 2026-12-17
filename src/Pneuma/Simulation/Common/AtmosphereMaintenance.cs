@@ -30,7 +30,7 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionGasComposition.uMoles[regionIndex] = env.uMolesInOneCell[g];
       }
       State.RegionGasComposition.TotalUMoles[State.SentinelRegionIndex] = env.TotalUMolesInOneCell;
-      State.RegionGasComposition.PressureKpa[State.SentinelRegionIndex] = env.TotalPressureKpa;
+      State.RegionGasComposition.PressureKpa[State.SentinelRegionIndex] = env.SentinelGasPressureKpa;
       State.RegionPhysicsBuffer.TemperatureK[State.SentinelRegionIndex] = env.TemperatureK;
       State.RegionPhysicsBuffer.EnclosingTemperatureK[State.SentinelRegionIndex] = env.TemperatureK;
       State.RegionPhysicsBuffer.InternalMassTemperatureK[State.SentinelRegionIndex] = env.TemperatureK;

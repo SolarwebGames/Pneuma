@@ -26,6 +26,11 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
 
     public NativeArray<long> RegionUMoles;
 
+    /// <summary>[entityIdx] BreathingModes. Optional: Water routes the entity's flux to the region's liquid.</summary>
+    [ReadOnly] public NativeArray<byte> BreathingMode;
+    /// <summary>Region liquid (gas-major). Required when any entity breathes water.</summary>
+    public NativeArray<long> RegionLiquidUMoles;
+
     public void Execute()
     {
       for (int e = 0; e < Count; e++)
@@ -39,10 +44,19 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
         int laneIdx  = e % BlockSize;
         int blockBase = blockIdx * GasCount * BlockSize;
 
+        bool gills = BreathingMode.IsCreated && RegionLiquidUMoles.IsCreated
+                     && BreathingMode[e] == SolarWeb.Pneuma.Metabolism.BreathingModes.Water;
         for (int g = 0; g < GasCount; g++)
         {
           int idx = blockBase + g * BlockSize + laneIdx;
-          RegionUMoles[g * RegionStride + regIdx] += EntityLungNetFlux[idx];
+          int slot = g * RegionStride + regIdx;
+          if (gills)
+          {
+            // Gills exchange with the dissolved gases; Breathe capped the draw at what is there.
+            long v = RegionLiquidUMoles[slot] + EntityLungNetFlux[idx];
+            RegionLiquidUMoles[slot] = v > 0 ? v : 0;
+          }
+          else RegionUMoles[slot] += EntityLungNetFlux[idx];
         }
       }
     }

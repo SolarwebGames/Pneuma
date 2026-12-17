@@ -8,11 +8,11 @@ namespace SolarWeb.Pneuma.MathA
     public static float CalculatePressure(AtmosphereGrid grid, int worldIdx)
     {
       if (worldIdx < 0 || worldIdx >= grid.GridLookups.WorldToRegionIndex.Length)
-        return grid.AmbientEnvironment.TotalPressureKpa;
+        return grid.AmbientEnvironment.SentinelGasPressureKpa;
 
       int regIdx = grid.GridLookups.WorldToRegionIndex[worldIdx];
       if (regIdx < 0 || regIdx == grid.SentinelRegionIndex)
-        return grid.AmbientEnvironment.TotalPressureKpa;
+        return grid.AmbientEnvironment.SentinelGasPressureKpa;
 
       return grid.RegionGasComposition.PressureKpa[regIdx];
     }

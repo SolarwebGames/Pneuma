@@ -508,6 +508,11 @@ namespace SolarWeb.Pneuma.Planetary
         TemperatureK = local.TemperatureK + (TemperatureK - canonical.TemperatureK),
         TotalPressureKpa = Math.Max(1f, local.TotalPressureKpa * PressureKpa / Math.Max(1e-3f, canonical.TotalPressureKpa)),
         GasProportions = new List<ExternalEnvironment.GasProportion>(),
+        // A sea covering the map is the map's own, not the planet's air: carry it over unchanged.
+        LiquidDepthM = local.LiquidDepthM,
+        LiquidProportions = local.LiquidProportions != null
+          ? new List<ExternalEnvironment.GasProportion>(local.LiquidProportions)
+          : new List<ExternalEnvironment.GasProportion>(),
       };
       if (sum <= 0) return env;
       foreach (var kvp in result.OrderByDescending(k => k.Value))

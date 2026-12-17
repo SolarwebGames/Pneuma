@@ -28,6 +28,29 @@ public class RegionPhysicsBuffer : IDisposable
   /// </summary>
   public NativeArray<float> LiquidVolumeM3;
 
+  /// <summary>
+  /// Volume (m³) of a region's solid condensate — ice. Takes room from the gas like the liquid, and
+  /// with it sets the region's condensed level (LiquidMath.CondensedLevel); it does not flow.
+  /// </summary>
+  public NativeArray<float> SolidVolumeM3;
+
+  /// <summary>
+  /// Per region, heat (J) the gas node's float temperature could not represent on its last apply;
+  /// added to the next one (ThermalMath.ApplyHeat with a carry). Keeps slow heat flows into
+  /// large-capacity regions from rounding away.
+  /// </summary>
+  public NativeArray<float> GasHeatCarryJ;
+
+  /// <summary>
+  /// Per region, the net moles (µmol) ApplyRegionAdvectiveThermal last priced the gas temperature
+  /// at beyond TotalUMoles, i.e. its static faces' net inflow, and the AtmosphereGrid.AdvectionStamp
+  /// of the tick it did so. ApplyDynamicAdvectiveThermal continues from that count, so heat over both
+  /// kinds of face lands on one consistent capacity; a stale stamp means the static job skipped the
+  /// region this tick and priced nothing.
+  /// </summary>
+  public NativeArray<float> AdvectedNetUMoles;
+  public NativeArray<int> AdvectedNetStamp;
+
   /// <summary>Heat (J) owed to the gas node by condensed-phase transport; applied and zeroed by ApplyConservativeRegionFlux.</summary>
   public NativeArray<float> PendingCondensedHeatJ;
   /// <summary>Capacity (J/K) of condensed phase arriving this tick; applied and zeroed with PendingCondensedHeatJ.</summary>
@@ -75,6 +98,15 @@ public class RegionPhysicsBuffer : IDisposable
   /// </summary>
   public NativeArray<byte> SettledCondensate;
 
+  /// <summary>
+  /// Per region, 1 where the region can flood: a room whose liquid, once deeper than a puddle
+  /// (LiquidMath.MinFloodFlowDepthM), flows across its faces to other floodable regions and to a
+  /// submerged sentinel, driven by the pressure at the floor (gas pressure plus the liquid's head).
+  /// Below that depth the liquid stays settled (see SettledCondensate). Set by the host for map
+  /// rooms; inherited by dynamic regions split from them.
+  /// </summary>
+  public NativeArray<byte> Floodable;
+
   public NativeArray<bool> IsHighGradient;
 
   public void Initialize(int gasCount, int stride)
@@ -92,7 +124,11 @@ public class RegionPhysicsBuffer : IDisposable
     MixtureMolarCp.Resize(stride);
     CondensedHeatCapacity.Resize(stride);
     LiquidVolumeM3.Resize(stride);
+    SolidVolumeM3.Resize(stride);
     PendingCondensedHeatJ.Resize(stride);
+    GasHeatCarryJ.Resize(stride);
+    AdvectedNetUMoles.Resize(stride);
+    AdvectedNetStamp.Resize(stride);
     PendingCondensedArrivingJK.Resize(stride);
     PendingCondensedCapacityDeltaJK.Resize(stride);
     LiquidPumpWorkJ.Resize(stride);
@@ -116,6 +152,7 @@ public class RegionPhysicsBuffer : IDisposable
     MaxPressureKpa.Resize(stride);
     RetainsLiquidPool.Resize(stride);
     SettledCondensate.Resize(stride);
+    Floodable.Resize(stride);
   }
 
   public void Dispose()
@@ -133,7 +170,11 @@ public class RegionPhysicsBuffer : IDisposable
     MixtureMolarCp.SafeDispose();
     CondensedHeatCapacity.SafeDispose();
     LiquidVolumeM3.SafeDispose();
+    SolidVolumeM3.SafeDispose();
     PendingCondensedHeatJ.SafeDispose();
+    GasHeatCarryJ.SafeDispose();
+    AdvectedNetUMoles.SafeDispose();
+    AdvectedNetStamp.SafeDispose();
     PendingCondensedArrivingJK.SafeDispose();
     PendingCondensedCapacityDeltaJK.SafeDispose();
     LiquidPumpWorkJ.SafeDispose();
@@ -157,5 +198,6 @@ public class RegionPhysicsBuffer : IDisposable
     MaxPressureKpa.SafeDispose();
     RetainsLiquidPool.SafeDispose();
     SettledCondensate.SafeDispose();
+    Floodable.SafeDispose();
   }
 }

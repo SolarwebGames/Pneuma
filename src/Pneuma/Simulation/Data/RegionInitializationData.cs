@@ -18,5 +18,11 @@ namespace SolarWeb.Pneuma.Data
 		/// regions such as pipe networks and vessels. See RegionPhysicsBuffer.SettledCondensate.
 		/// </summary>
 		public bool SettledCondensate;
+
+		/// <summary>
+		/// True for a region that floods: liquid deeper than a puddle flows between it and other
+		/// floodable regions (and a submerged sentinel). See RegionPhysicsBuffer.Floodable.
+		/// </summary>
+		public bool Floodable;
 	}
 }

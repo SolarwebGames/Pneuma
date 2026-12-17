@@ -49,6 +49,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> RegionVolumes;
     [ReadOnly] public NativeArray<float> LiquidVolumeM3;
+    /// <summary>Optional: ice volume per region, which takes room but never flows.</summary>
+    [ReadOnly] public NativeArray<float> SolidVolumeM3;
     [ReadOnly] public NativeArray<int> RegionFaceCounts;
 
     // Per gas.
@@ -62,6 +64,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<float> FaceMaxPumpPressureKpa;
+    /// <summary>Motor rating (W) of each face's pump; caps the liquid it can lift. Optional.</summary>
+    [ReadOnly] public NativeArray<float> FaceMaxPumpPowerW;
     [ReadOnly] public NativeArray<float> FaceRegulatorKpa;
     [ReadOnly] public NativeArray<byte> FaceRegulatorMode;
 
@@ -285,13 +289,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int pSrc = dir > 0 ? iA : iB;
         float share = dir > 0 ? shareA : shareB;
         float back = math.max(0f, PressureKpa[dir > 0 ? iB : iA] - PressureKpa[pSrc]);
-        float maxHead = FaceMaxPumpPressureKpa[fIdx];
-        float scale = maxHead > 0f ? math.max(0f, 1f - back / maxHead) : 1f;
+        float vm = MeanLiquidMolarVolume(pSrc);
+        float maxPowerW = FaceMaxPumpPowerW.IsCreated ? FaceMaxPumpPowerW[fIdx] : 0f;
+        float limitedRate = SolarWeb.Pneuma.MathA.ThermalMath.LimitLiquidPumpRate(
+            pumpRate, back, vm, FaceMaxPumpPressureKpa[fIdx], maxPowerW);
 
         // The pump moves the same molar rate of whatever is at its inlet; ComputeRegionGasDiffusion
         // pumps gas only for the share of the inlet that is not under liquid.
-        float uMol = pumpRate * scale * share * TimeStep;
-        float vm = MeanLiquidMolarVolume(pSrc);
+        float uMol = limitedRate * share * TimeStep;
         float vol = uMol * 1e-6f * vm;
         pumpVol = dir > 0 ? vol : -vol;
       }
@@ -316,7 +321,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       float vMove = math.abs(totalVol);
       vMove = math.min(vMove, 0.5f * srcLiquidVol / FaceCountOf(src));
-      float free = math.max(0f, LiquidMath.MaxLiquidFillFraction * RegionVolumes[dst] - LiquidVolumeM3[dst]);
+      float free = math.max(0f, LiquidMath.MaxLiquidFillFraction * RegionVolumes[dst] - LiquidVolumeM3[dst] - SolidVolume(dst));
       vMove = math.min(vMove, 0.5f * free / FaceCountOf(dst));
       if (vMove <= 0f) return;
 
@@ -402,11 +407,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       bool pooled = RetainsLiquidPool.IsCreated && RetainsLiquidPool[region] != 0;
       return pooled
-        ? LiquidMath.Submergence(liquidVolume, volume, portDepth)
+        ? LiquidMath.Submergence(liquidVolume + SolidVolume(region), volume, portDepth)
         : math.saturate(liquidVolume / volume);
     }
 
-    private float GasVolume(int region) => LiquidMath.GasVolume(RegionVolumes[region], LiquidVolumeM3[region]);
+    private float GasVolume(int region) => LiquidMath.GasVolume(RegionVolumes[region], LiquidVolumeM3[region] + SolidVolume(region));
+
+    private float SolidVolume(int region) =>
+        SolidVolumeM3.IsCreated && region < SolidVolumeM3.Length ? math.max(0f, SolidVolumeM3[region]) : 0f;
 
     /// <summary>Volume (m^3) of the liquid the source held at the start of the tick.</summary>
     private float SourceLiquidVolume(int region)

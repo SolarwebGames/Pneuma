@@ -43,7 +43,52 @@ namespace SolarWeb.Pneuma.Data
 		public long TotalUMolesInOneCell;
 		public uint MoleculeMask;
 
+		/// <summary>
+		/// Depth (m) of the map's floor below the surface of a liquid body covering the whole map.
+		/// 0 for an ordinary map under open air. When positive (and <see cref="LiquidProportions"/> is
+		/// set) the outdoors is liquid: the sentinel region passes liquid rather than gas into the map,
+		/// and <see cref="TotalPressureKpa"/> is the pressure at the liquid's surface.
+		/// </summary>
+		public float LiquidDepthM;
+
+		/// <summary>
+		/// Mole fractions of the liquid covering a submerged map, dissolved gases included (water 0.99998,
+		/// O2 0.000005, ...). Ignored unless <see cref="LiquidDepthM"/> is positive.
+		/// </summary>
+		public List<GasProportion> LiquidProportions = new();
+
+		/// <summary>Per gas, µmol of the covering liquid in one full cell. All zero when not submerged.</summary>
+		[IgnoreDataMember, XmlIgnore]
+		public NativeArray<long> LiquidUMolesInOneCell;
+
+		/// <summary>Density (kg/m^3) of the covering liquid, from its composition. Set by Bake.</summary>
+		[IgnoreDataMember, XmlIgnore]
+		public float LiquidDensityKgM3;
+
+		/// <summary>True when this environment declares a covering liquid (before or without baking).</summary>
+		public bool HasLiquidBody => LiquidDepthM > 0f && LiquidProportions != null && LiquidProportions.Count > 0;
+
+		/// <summary>True once baked with a covering liquid: the outdoors is a liquid body.</summary>
+		[IgnoreDataMember, XmlIgnore]
+		public bool IsSubmerged;
+
 		private const float CellVolume = 2.5f; // 1 * 1 * 2.5 meters
+
+		/// <summary>
+		/// Pressure (kPa) the sentinel's gas is held at. Under open air, the ambient pressure. On a
+		/// submerged map, the pressure in the liquid at the height of a cell's ceiling: the surface
+		/// pressure plus the head of the liquid above it. Gas in a room escapes to a submerged outdoors
+		/// only above this pressure, as bubbles out of the top of an opening.
+		/// </summary>
+		public float SentinelGasPressureKpa => IsSubmerged
+			? TotalPressureKpa + SolarWeb.Pneuma.MathA.LiquidMath.HeadKpa(LiquidDensityKgM3,
+				Math.Max(0f, LiquidDepthM - SolarWeb.Pneuma.MathA.LiquidMath.CellHeightM))
+			: TotalPressureKpa;
+
+		/// <summary>Pressure (kPa) at the map's floor: the surface pressure plus the full head of the liquid.</summary>
+		public float FloorPressureKpa => IsSubmerged
+			? TotalPressureKpa + SolarWeb.Pneuma.MathA.LiquidMath.HeadKpa(LiquidDensityKgM3, LiquidDepthM)
+			: TotalPressureKpa;
 
 		public void Bake(GasRegistry gasRegistry, Allocator allocator = Allocator.Persistent)
 		{
@@ -58,6 +103,9 @@ namespace SolarWeb.Pneuma.Data
 			MoleculeMask = 0;
 
 			int totalGasCount = gasRegistry.GasCount;
+
+			// The covering liquid first: the sentinel's gas pressure depends on its density.
+			BakeLiquid(gasRegistry, allocator);
 
 			GasProportionsById = new NativeArray<float>(totalGasCount, allocator);
 			uMolesInOneCell = new NativeArray<long>(totalGasCount, allocator);
@@ -88,7 +136,7 @@ namespace SolarWeb.Pneuma.Data
 			}
 
 			long totalMicromoles = 0;
-			double pressurePa = TotalPressureKpa * 1000.0;
+			double pressurePa = SentinelGasPressureKpa * 1000.0;
 			if (TotalPressureKpa > 0 && TemperatureK > 0)
 			{
 				double moles = MathA.AtmosphereCalc.IdealGasLaw(pressurePa, CellVolume, TemperatureK);
@@ -105,6 +153,49 @@ namespace SolarWeb.Pneuma.Data
 					MoleculeMask |= (uint)(1 << i);
 				}
 			}
+		}
+
+		private void BakeLiquid(GasRegistry gasRegistry, Allocator allocator)
+		{
+			if (LiquidUMolesInOneCell.IsCreated) LiquidUMolesInOneCell.Dispose();
+			int gasCount = gasRegistry.GasCount;
+			LiquidUMolesInOneCell = new NativeArray<long>(gasCount, allocator);
+			IsSubmerged = false;
+			LiquidDensityKgM3 = SolarWeb.Pneuma.MathA.LiquidMath.DefaultLiquidDensityKgM3;
+			if (LiquidDepthM <= 0f || LiquidProportions == null || LiquidProportions.Count == 0) return;
+
+			var fractions = new float[gasCount];
+			float fractionSum = 0f;
+			for (int i = 0; i < LiquidProportions.Count; i++)
+			{
+				var p = LiquidProportions[i];
+				int id = p.GasId;
+				if (!string.IsNullOrEmpty(p.Formula)) id = gasRegistry.GetGasFromFormula(p.Formula!).Id;
+				if (id < 0 || id >= gasCount || p.Proportion <= 0f) continue;
+				fractions[id] += p.Proportion;
+				fractionSum += p.Proportion;
+			}
+			if (fractionSum <= 0f) return;
+
+			// Molar volume and mass of the mixture: moles in a cell follow from its volume.
+			double molarVolume = 0, molarMassKg = 0;
+			for (int g = 0; g < gasCount; g++)
+			{
+				if (fractions[g] <= 0f) continue;
+				double x = fractions[g] / fractionSum;
+				float mm = gasRegistry.AllGases[g].Properties.MolarMass;
+				molarVolume += x * SolarWeb.Pneuma.MathA.LiquidMath.LiquidMolarVolume(
+					gasRegistry.AllGases[g].Properties.LiquidMolarVolume_m3, mm);
+				molarMassKg += x * mm * 1e-3;
+			}
+			if (molarVolume <= 0) return;
+
+			double molesPerCell = CellVolume / molarVolume;
+			for (int g = 0; g < gasCount; g++)
+				LiquidUMolesInOneCell[g] = (long)(molesPerCell * (fractions[g] / fractionSum) * 1_000_000.0);
+
+			LiquidDensityKgM3 = (float)(molarMassKg / molarVolume);
+			IsSubmerged = true;
 		}
 
 		public static void CopyToGrid(ExternalEnvironment environment, AtmosphereGrid grid, GasRegistry gasRegistry)
@@ -129,7 +220,7 @@ namespace SolarWeb.Pneuma.Data
 			grid.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[grid.SentinelRegionIndex] = environment.TemperatureK;
 			grid.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[grid.SentinelRegionIndex] = environment.TemperatureK;
 			grid.RegionPhysicsBuffer.RegionVolumes[grid.SentinelRegionIndex]   = CellVolume;
-			grid.RegionGasComposition.PressureKpa[grid.SentinelRegionIndex]    = environment.TotalPressureKpa;
+			grid.RegionGasComposition.PressureKpa[grid.SentinelRegionIndex]    = environment.SentinelGasPressureKpa;
 			grid.RegionGasComposition.TotalUMoles[grid.SentinelRegionIndex]    = environment.TotalUMolesInOneCell;
 			grid.RegionPhysicsBuffer.AverageMolarMass[grid.SentinelRegionIndex] = averageMolarMass;
 		}
@@ -144,6 +235,21 @@ namespace SolarWeb.Pneuma.Data
 				TotalPressureKpa = a.TotalPressureKpa + (b.TotalPressureKpa - a.TotalPressureKpa) * t,
 				GasProportions = new List<GasProportion>()
 			};
+			// A weather or condition overlay has no sea of its own: blending it in must not drain the
+			// baseline's. The liquid body blends only between two environments that both have one.
+			bool aWet = a.HasLiquidBody, bWet = b.HasLiquidBody;
+			if (aWet && bWet)
+			{
+				result.LiquidDepthM = a.LiquidDepthM + (b.LiquidDepthM - a.LiquidDepthM) * t;
+				result.LiquidProportions = MergeProportions(
+					new[] { a.LiquidProportions, b.LiquidProportions }, new[] { 1f - t, t });
+			}
+			else if (aWet || bWet)
+			{
+				var wet = aWet ? a : b;
+				result.LiquidDepthM = wet.LiquidDepthM;
+				result.LiquidProportions = new List<GasProportion>(wet.LiquidProportions);
+			}
 
 			var merged = new Dictionary<string, float>();
 
@@ -190,6 +296,8 @@ namespace SolarWeb.Pneuma.Data
 		{
 			float tempK       = 0f;
 			float pressureKpa = 0f;
+			float depthM      = 0f;
+			var   liquids     = new List<List<GasProportion>>();
 			int   count       = 0;
 			var   proportions = new Dictionary<string, float>();
 			var   names       = new List<string>();
@@ -198,6 +306,11 @@ namespace SolarWeb.Pneuma.Data
 			{
 				tempK       += env.TemperatureK;
 				pressureKpa += env.TotalPressureKpa;
+				if (env.HasLiquidBody)
+				{
+					depthM += env.LiquidDepthM;
+					liquids.Add(env.LiquidProportions);
+				}
 				count++;
 
 				if (!string.IsNullOrEmpty(env.Name)) names.Add(env.Name);
@@ -221,6 +334,15 @@ namespace SolarWeb.Pneuma.Data
 				TotalPressureKpa = pressureKpa * inv,
 				GasProportions   = new List<GasProportion>(),
 			};
+			// As in Lerp, only the environments with a liquid body define it.
+			if (liquids.Count > 0)
+			{
+				float wetInv = 1f / liquids.Count;
+				var weights = new float[liquids.Count];
+				for (int i = 0; i < weights.Length; i++) weights[i] = wetInv;
+				result.LiquidDepthM = depthM * wetInv;
+				result.LiquidProportions = MergeProportions(liquids, weights);
+			}
 
 			foreach (var kvp in proportions)
 			{
@@ -232,10 +354,32 @@ namespace SolarWeb.Pneuma.Data
 			return result;
 		}
 
+		/// <summary>Weighted sum of proportion lists by formula. Lists may be null.</summary>
+		private static List<GasProportion> MergeProportions(IList<List<GasProportion>> lists, IList<float> weights)
+		{
+			var merged = new Dictionary<string, float>();
+			for (int i = 0; i < lists.Count; i++)
+			{
+				var list = lists[i];
+				if (list == null) continue;
+				foreach (var gp in list)
+				{
+					if (string.IsNullOrEmpty(gp.Formula)) continue;
+					merged.TryGetValue(gp.Formula!, out float existing);
+					merged[gp.Formula!] = existing + gp.Proportion * weights[i];
+				}
+			}
+			var result = new List<GasProportion>();
+			foreach (var kvp in merged)
+				if (kvp.Value > 0f) result.Add(new GasProportion(kvp.Key) { Proportion = kvp.Value });
+			return result;
+		}
+
 		public void Dispose()
 		{
 			if (GasProportionsById.IsCreated) GasProportionsById.Dispose();
 			if (uMolesInOneCell.IsCreated) uMolesInOneCell.Dispose();
+			if (LiquidUMolesInOneCell.IsCreated) LiquidUMolesInOneCell.Dispose();
 		}
 	}
 }

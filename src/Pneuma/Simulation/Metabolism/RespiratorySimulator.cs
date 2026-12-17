@@ -1,6 +1,7 @@
 using SolarWeb.Pneuma.Logging;
 using SolarWeb.Pneuma.Grid;
 using SolarWeb.Pneuma.Metabolism;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Jobs;
 using SolarWeb.Pneuma.Jobs.Metabolism;
 
@@ -49,7 +50,13 @@ namespace SolarWeb.Pneuma.Simulation
           HasExternalSupply = batch.HasExternalSupply,
           ExternalLungSupply = batch.ExternalLungSupply,
           ExternalNetConsumed = batch.ExternalNetConsumed,
-        }.Schedule(blockCount, 4, dependency);
+          BreathingMode = batch.BreathingMode,
+          RegionLiquidUMoles = State.LiquidComposition.uMoles,
+          SentinelLiquidUMoles = State.AmbientEnvironment.LiquidUMolesInOneCell,
+          HenrySolubility = manager.GasRegistry.GasData.HenrySolubility,
+          Solubility = manager.GasRegistry.GasData.Solubility,
+          MolarMass = manager.GasRegistry.GasData.MolarMass,
+        }.ScheduleOrRun(blockCount, 4, dependency);
 
         var fluxHandle = new ApplyLungFlux
         {
@@ -62,7 +69,9 @@ namespace SolarWeb.Pneuma.Simulation
           WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
           EntityLungNetFlux = batch.EntityLungNetFlux,
           RegionUMoles = State.RegionGasComposition.uMoles,
-        }.Schedule(breatheHandle);
+          BreathingMode = batch.BreathingMode,
+          RegionLiquidUMoles = State.LiquidComposition.uMoles,
+        }.ScheduleOrRun(breatheHandle);
 
         combined = JobHandle.CombineDependencies(combined, fluxHandle);
       }
@@ -95,7 +104,7 @@ namespace SolarWeb.Pneuma.Simulation
           RegionTemperatureK = State.RegionPhysicsBuffer.TemperatureK,
           BodyTemperature_K = batch.Settings.BodyTemperature,
           EntitySolubilityScale = batch.EntitySolubilityScale,
-        }.Schedule(batch.Count, 32, precomputeHandle);
+        }.ScheduleOrRun(batch.Count, 32, precomputeHandle);
 
         var plasmaStateJob = new ComputePlasmaState
         {
@@ -109,7 +118,7 @@ namespace SolarWeb.Pneuma.Simulation
           TotalFreePlasma = batch.TotalFreePlasma,
           AllostericSums = batch.AllostericSums,
           BohrShifts = batch.BohrShifts,
-        }.Schedule((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, precomputeHandle);
+        }.ScheduleOrRun((batch.Count + MetabolismBatch.BLOCK_SIZE - 1) / MetabolismBatch.BLOCK_SIZE, 4, precomputeHandle);
 
         precomputeHandle = JobHandle.CombineDependencies(solubilityJob, plasmaStateJob);
       }

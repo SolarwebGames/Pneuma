@@ -58,6 +58,9 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
 
     public NativeArray<float> Integrity;
 
+    /// <summary>Per animal, a BreathingModes value; optional (all Air when not created).</summary>
+    [ReadOnly] public NativeArray<byte> BreathingMode;
+
     public void Execute(int i)
     {
       int worldIdx = WorldIndices[i];
@@ -69,7 +72,13 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       float rawStress = 0f;
       float vitalFrac = 0f;
 
-      for (int g = 0; g < GasCount; g++)
+      // Holding its breath under liquid, the animal takes in none of the gas around it: no toxic or
+      // hypoxic stress and no exchange. Pressure still bears on its body, and the host's drowning
+      // takes the place of suffocation.
+      bool breathHold = BreathingMode.IsCreated && i < BreathingMode.Length
+                        && BreathingMode[i] == SolarWeb.Pneuma.Metabolism.BreathingModes.BreathHold;
+
+      for (int g = 0; g < GasCount && !breathHold; g++)
       {
         float fraction = MolarFractions[g * RegionStride + regIdx];
 
@@ -93,7 +102,7 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
 
       // Check for vital gas presence (Hypoxia)
       bool vitalsOk = true;
-      if (VitalGasId >= 0)
+      if (VitalGasId >= 0 && !breathHold)
       {
         if (vitalFrac < LethalThreshold)
         {
@@ -130,7 +139,8 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       Integrity[i] = math.saturate(Integrity[i] - stress * TimeStep + recovery);
 
       // --- Gas Exchange via ExchangerBuffer ---
-      bool isSentinel = (regIdx == SentinelRegionIndex);
+      // No exchange while the breath is held: treat it as the sentinel, which also exchanges nothing.
+      bool isSentinel = (regIdx == SentinelRegionIndex) || breathHold;
 
       // O2 inhale: drain what was delivered last cycle (consume it), then set demand for next cycle
       if (VitalGasId >= 0)

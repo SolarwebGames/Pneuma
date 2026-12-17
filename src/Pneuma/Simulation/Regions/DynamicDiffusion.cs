@@ -33,6 +33,9 @@ namespace SolarWeb.Pneuma.Simulation
       {
         MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
         FaceGasFlux = State.DynamicFaces.GasFlux.AsArray(),
+        GasMolarHeatCapacityCp = manager.GasRegistry.GasData.MolarHeatCapacityCp,
+        FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
+        FaceTotalHeatCapFlux = State.DynamicFaces.TotalHeatCapFlux.AsArray(),
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceLimitedVel = State.DynamicFaces.LimitedVel.AsArray(),
@@ -63,7 +66,7 @@ namespace SolarWeb.Pneuma.Simulation
         WindVelocity = manager.WindVelocity,
 
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
-        RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
+        RegionFaceCounts = State.RegionFaceBuffer.RegionOpenFaceCounts,
         DynRegionFaceCount = State.DynamicRegions.FaceCount,
         DynamicRegionPoolStart = State.DynamicRegionPoolStart,
         SentinelRegionIndex = State.SentinelRegionIndex,
@@ -74,6 +77,8 @@ namespace SolarWeb.Pneuma.Simulation
         GasCount = State.GasCount,
         TimeStep = timeStep,
         SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
+        // Dynamic faces have no port depths, so only the sentinel's submergence applies here.
+        SentinelSubmerged = State.SentinelSubmerged,
       };
 
       var handle = job.ScheduleOrRunBatch(dynFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);
@@ -81,23 +86,8 @@ namespace SolarWeb.Pneuma.Simulation
     }
     public JobHandle DoSumTotalFlux(JobHandle dependency = default)
     {
-      int dynFaceCount = State.DynamicFaces.RegionA.Length;
-      if (dynFaceCount == 0) return dependency;
-
-      var job = new SumFaceTotalFlux
-      {
-        FaceGasFlux = State.DynamicFaces.GasFlux.AsArray(),
-        FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
-        GasMolarHeatCapacityCp = manager.GasRegistry.GasData.MolarHeatCapacityCp,
-        FaceTotalHeatCapFlux = State.DynamicFaces.TotalHeatCapFlux.AsArray(),
-        GasCount = State.GasCount,
-
-        FaceStride = dynFaceCount
-      };
-
-      var handle = job.ScheduleOrRunBatch(dynFaceCount, SumFaceTotalFlux.MaxBatch, dependency);
-
-      return AtmosphereManager.CompleteIfNeeded(handle);
+      // Fused into ComputeRegionGasDiffusion.
+      return dependency;
     }
 
     public JobHandle DoAccumulateFlux(float timeStep, JobHandle dependency = default)
@@ -120,7 +110,8 @@ namespace SolarWeb.Pneuma.Simulation
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
-        RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
+        SolidVolumeM3 = State.RegionPhysicsBuffer.SolidVolumeM3,
+        RegionFaceCounts = State.RegionFaceBuffer.RegionOpenFaceCounts,
         CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
         LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
         PendingCondensedHeatJ = State.RegionPhysicsBuffer.PendingCondensedHeatJ,
@@ -144,6 +135,13 @@ namespace SolarWeb.Pneuma.Simulation
 
       var condensedJob = new AccumulateCondensedFlux
       {
+        // Doorways and breaches flood: the flood path reads each face's opening.
+        FaceGasPermeability = State.DynamicFaces.GasPermeability.AsArray(),
+        Floodable = State.RegionPhysicsBuffer.Floodable,
+        MolarMass = manager.GasRegistry.GasData.MolarMass,
+        SentinelSubmerged = State.SentinelSubmerged,
+        SentinelLiquidUMoles = State.AmbientEnvironment.LiquidUMolesInOneCell,
+        SentinelLiquidDensityKgM3 = State.AmbientEnvironment.LiquidDensityKgM3,
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
@@ -156,8 +154,9 @@ namespace SolarWeb.Pneuma.Simulation
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         LiquidVolumeM3 = State.RegionPhysicsBuffer.LiquidVolumeM3,
+        SolidVolumeM3 = State.RegionPhysicsBuffer.SolidVolumeM3,
         CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
-        RegionFaceCounts = State.RegionFaceBuffer.RegionFaceCounts,
+        RegionFaceCounts = State.RegionFaceBuffer.RegionOpenFaceCounts,
         CondensedMolarHeatCapacity = manager.GasRegistry.GasData.CondensedMolarHeatCapacity,
         LiquidMolarVolume = manager.GasRegistry.GasData.LiquidMolarVolume,
         PendingCondensedHeatJ = State.RegionPhysicsBuffer.PendingCondensedHeatJ,
@@ -248,6 +247,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceType = State.DynamicFaces.Type.AsArray(),
         TimeStep = timeStep,
         SentinelRegionIndex = State.SentinelRegionIndex,
+        RadiatorSkyTemperatureK = State.RadiatorSkyTemperatureK,
         EnclosingFaceThermalFlux = State.DynamicFaces.SolidThermalFlux.AsArray(),
         FaceRadiativeFlux = State.DynamicFaces.RadiativeFlux.AsArray(),
       };
@@ -283,6 +283,11 @@ namespace SolarWeb.Pneuma.Simulation
 
       var job = new ApplyDynamicAdvectiveThermal
       {
+        AdvectedNetUMoles = State.RegionPhysicsBuffer.AdvectedNetUMoles,
+        AdvectedNetStamp = State.RegionPhysicsBuffer.AdvectedNetStamp,
+        Stamp = State.AdvectionStamp,
+        GasHeatCarryJ = State.RegionPhysicsBuffer.GasHeatCarryJ,
+        PendingJoules = State.DynamicRegions.AdvPendingJoules,
         FaceRegionA = State.DynamicFaces.RegionA.AsArray(),
         FaceRegionB = State.DynamicFaces.RegionB.AsArray(),
         FaceTotalGasFlux = State.DynamicFaces.TotalGasFlux.AsArray(),
@@ -294,6 +299,8 @@ namespace SolarWeb.Pneuma.Simulation
         PressureKpa = State.RegionGasComposition.PressureKpa,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        EnclosingTemperatureK = State.RegionPhysicsBuffer.EnclosingTemperatureK,
+        EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
 
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),

@@ -304,19 +304,27 @@ namespace SolarWeb.Pneuma.Simulation
       // Exactly what the contributors gave up above, so total simulated volume is unchanged.
       State.RegionPhysicsBuffer.RegionVolumes[dynRegIdx] = volume;
 
-      // The cell was never part of the donor's structural aggregate, so there is nothing to move
-      // across: taking a share of the donor's capacity here would strip thermal mass out of the room
-      // every time a door opened. The region carries gas only. Structure temperatures are still
-      // seeded from the donor so diagnostics and the merge blend read a sane value rather than zero.
+      // The cell was never part of the donor's structural aggregate, so nothing is taken from the
+      // donor: that would strip thermal mass out of the room every time a door opened. The region does
+      // get the structure of its own cell, though, as a static region would (RegionStructureAggregator,
+      // owned cells): the building occupying it (an airlock's frame and doors) as internal mass, and
+      // its floor and ceiling slabs as shell. Gas only, a 1.5 m³ chamber had ~1 kJ/K to absorb a
+      // waiting colonist's body heat and flashed to several hundred kelvin. Temperatures are seeded
+      // from the donor.
       float donorETemp = State.RegionPhysicsBuffer.EnclosingTemperatureK[donorRegIdx];
       float donorITemp = State.RegionPhysicsBuffer.InternalMassTemperatureK[donorRegIdx];
-      State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx] = 0f;
-      State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = 0f;
-      State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = 0f;
-      State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = 0f;
+      var cellTopo = State.TopologyBuffer;
+      bool hasCellTopo = worldIdx >= 0 && cellTopo.CellThermalCapacity.IsCreated && worldIdx < cellTopo.CellThermalCapacity.Length;
+      State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx] = hasCellTopo
+          ? cellTopo.CellTopCapacity[worldIdx] + cellTopo.CellBottomCapacity[worldIdx] : 0f;
+      State.RegionPhysicsBuffer.EnclosingThermalConductance[dynRegIdx] = hasCellTopo
+          ? SolarWeb.Pneuma.MathA.ThermalMath.IndoorFilmCoefficientWm2K * 2f * RegionStructureAggregator.SlabAreaPerCellM2 : 0f;
+      State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx] = hasCellTopo ? cellTopo.CellThermalCapacity[worldIdx] : 0f;
+      State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = hasCellTopo ? cellTopo.CellStructuralConductance[worldIdx] : 0f;
       State.RegionPhysicsBuffer.RetainsLiquidPool[dynRegIdx] = 0;
       // Map cells: whatever condenses here lies on the floor, as in the room it came from.
       State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[donorRegIdx];
+      State.RegionPhysicsBuffer.Floodable[dynRegIdx] = State.RegionPhysicsBuffer.Floodable[donorRegIdx];
       State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx] = donorETemp;
       State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[dynRegIdx] = donorETemp;
       State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx] = donorITemp;
@@ -396,6 +404,10 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionGasComposition.uMoles[parentIdx] = parentAmt - extracted;
       }
 
+      // The cell takes its share of the parent's liquid and ice too, so a flooded room split around
+      // a breach keeps its water level instead of piling the whole pool into the shrunken parent.
+      MoveCondensed(parentRegIdx, dynRegIdx, frac);
+
       // Keep TotalUMoles consistent (will be recomputed by SyncRegionTotalMoles next tick)
       long parentTotal = State.RegionGasComposition.TotalUMoles[parentRegIdx];
       long dynTotal = (long)(parentTotal * frac);
@@ -432,6 +444,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionStates.EquilibriumTicks[dynRegIdx] = 0;
       State.RegionStates.RegionToRoomIndex[dynRegIdx] = State.RegionStates.RegionToRoomIndex[parentRegIdx];
       State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[parentRegIdx];
+      State.RegionPhysicsBuffer.Floodable[dynRegIdx] = State.RegionPhysicsBuffer.Floodable[parentRegIdx];
       State.RegionStates.RegionToRoomID[dynRegIdx] = State.RegionStates.RegionToRoomID[parentRegIdx];
       State.RegionGasComposition.PressureKpa[dynRegIdx] = State.RegionGasComposition.PressureKpa[parentRegIdx];
 
@@ -554,6 +567,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionStates.EquilibriumTicks[dynRegIdx] = 0;
       State.RegionStates.RegionToRoomIndex[dynRegIdx] = State.RegionStates.RegionToRoomIndex[parentRegIdx];
       State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = State.RegionPhysicsBuffer.SettledCondensate[parentRegIdx];
+      State.RegionPhysicsBuffer.Floodable[dynRegIdx] = State.RegionPhysicsBuffer.Floodable[parentRegIdx];
       State.RegionStates.RegionToRoomID[dynRegIdx] = State.RegionStates.RegionToRoomID[parentRegIdx];
       State.RegionGasComposition.PressureKpa[dynRegIdx] = State.RegionGasComposition.PressureKpa[parentRegIdx];
 
@@ -704,15 +718,14 @@ namespace SolarWeb.Pneuma.Simulation
           // through solid walls and out to the sentinel, and DetectDynamicRegionBloom's
           // permeability gate never fired. Compute the real series resistance instead.
           ComputeCellFaceMetrics(faceIdx, simIdx, faceType, out float permeability, out float conductivity,
-                                 out float radiativeConductivity);
+                                 out float radiativeConductivity, out float minColDia, out float maxColDia,
+                                 out float pumpRate, out sbyte cellFlowDir);
           float surfaceArea = State.GridLookups.CellFaceSurfaceArea[faceIdx];
-          float minColDia = State.GridLookups.CellFaceMinCollisionDiameter[faceIdx];
-          float maxColDia = State.GridLookups.CellFaceMaxCollisionDiameter[faceIdx];
 
           // Radiation counts as a live coupling: a sealed, perfectly insulating but emissive roof
           // has no permeability and no conduction, yet still radiates to the sky. Dropping it here
           // would silently remove that path for the whole life of the split.
-          if (permeability <= 0f && conductivity <= 0f && radiativeConductivity <= 0f)
+          if (permeability <= 0f && conductivity <= 0f && radiativeConductivity <= 0f && pumpRate <= 0f)
             continue;
 
           if (neighborRegIdx >= State.DynamicRegionPoolStart && neighborRegIdx < State.SentinelRegionIndex)
@@ -771,8 +784,8 @@ namespace SolarWeb.Pneuma.Simulation
             State.DynamicFaces.LimitedVel.Add(0f);
             State.DynamicFaces.MaxSafeAdvection.Add(0f);
             State.DynamicFaces.TFactor.Add(0f);
-            State.DynamicFaces.FlowDirection.Add(isOneWay ? (sbyte)1 : (sbyte)0);
-            State.DynamicFaces.ActivePumpRate.Add(0f);
+            State.DynamicFaces.FlowDirection.Add(cellFlowDir != 0 ? cellFlowDir : (isOneWay ? (sbyte)1 : (sbyte)0));
+            State.DynamicFaces.ActivePumpRate.Add(pumpRate);
             State.DynamicFaces.MaxPumpPressureKpa.Add(0f);
             State.DynamicFaces.RegulatorKpa.Add(-1f);
           State.DynamicFaces.RegulatorMode.Add(0);
@@ -857,10 +870,15 @@ namespace SolarWeb.Pneuma.Simulation
     /// </summary>
     private void ComputeCellFaceMetrics(int faceIdx, int simIdx, byte faceType,
                                         out float permeability, out float conductivity,
-                                        out float radiativeConductivity)
+                                        out float radiativeConductivity, out float minColDia,
+                                        out float maxColDia, out float pumpRate, out sbyte flowDir)
     {
       var topo = State.TopologyBuffer;
       int worldIdx = State.GridLookups.SimToWorldIndex[simIdx];
+      minColDia = 0f;
+      maxColDia = float.MaxValue;
+      pumpRate = 0f;
+      flowDir = 0;
 
       if (faceType == 1)
       {
@@ -927,8 +945,11 @@ namespace SolarWeb.Pneuma.Simulation
         int curWorldIdx = (curZ * State.MapWidth) + curX;
         byte flags = topo.CellFlags[curWorldIdx];
 
-        // bit3 = isSimulated, bit5 = isOutdoors — either terminates the link.
-        if ((flags & 8) != 0 || (flags & 32) != 0)
+        // bit3 = isSimulated, bit5 = isOutdoors — either terminates the link. A barrier standing in
+        // an outdoor cell (bit0: a shut door under open sky) still lies in the path, so its own
+        // resistance is counted before the walk ends; see RecomputeDirtyFaceMetrics.
+        bool outdoorBarrier = (flags & 8) == 0 && (flags & 32) != 0 && (flags & 1) != 0;
+        if (((flags & 8) != 0 || (flags & 32) != 0) && !outdoorBarrier)
         {
           gasR += 0.5f / (1.0f * 2.5f);
           endsOutdoors = (flags & 32) != 0;
@@ -942,6 +963,19 @@ namespace SolarWeb.Pneuma.Simulation
         // collapses to exactly zero — no gas crosses a wall.
         gasR += 1.0f / (cellPerm * 2.5f);
 
+        minColDia = math.max(minColDia, topo.CellMinColDia[curWorldIdx]);
+        maxColDia = math.min(maxColDia, topo.CellMaxColDia[curWorldIdx]);
+
+        sbyte fdirX = topo.CellFlowDirX[curWorldIdx];
+        sbyte fdirZ = topo.CellFlowDirZ[curWorldIdx];
+        if (fdirX != 0 || fdirZ != 0)
+        {
+          pumpRate = topo.CellPumpRate[curWorldIdx];
+          int dot = dir.x * fdirX + dir.z * fdirZ;
+          if (dot > 0) flowDir = 1;
+          else if (dot < 0) flowDir = -1;
+        }
+
         if (cellCond > 0f)
         {
           solidR += 1.0f / cellCond;
@@ -951,6 +985,13 @@ namespace SolarWeb.Pneuma.Simulation
         else
         {
           solidBroken = true;
+        }
+
+        if (outdoorBarrier)
+        {
+          gasR += 0.5f / (1.0f * 2.5f);
+          endsOutdoors = true;
+          break;
         }
       }
 
@@ -975,6 +1016,7 @@ namespace SolarWeb.Pneuma.Simulation
     private void MergeGasInto(int dynRegIdx, int targetRegIdx, long dynTotal)
     {
       long targetTotal = State.RegionGasComposition.TotalUMoles[targetRegIdx];
+      MoveCondensed(dynRegIdx, targetRegIdx, 1.0);
 
       for (int g = 0; g < State.GasCount; g++)
       {
@@ -1205,6 +1247,54 @@ namespace SolarWeb.Pneuma.Simulation
       }
 
       State.RegionGasComposition.TotalUMoles[dynRegIdx] = 0;
+
+      // Liquid and ice lie on the floor of one room, not spread on coupling weights.
+      MoveCondensed(dynRegIdx, couplingTargets[heaviest], 1.0);
+    }
+
+    /// <summary>
+    /// Moves <paramref name="frac"/> of every species' liquid and solid from one region to another.
+    /// Gas has its own paths; condensed matter was never moved by region-graph changes, which lost a
+    /// flood's water whenever a breach cell was absorbed and left it in freed slots to reappear.
+    /// </summary>
+    private void MoveCondensed(int src, int dst, double frac)
+    {
+      if (frac <= 0) return;
+      MoveCondensedRows(State.LiquidComposition, src, dst, frac);
+      MoveCondensedRows(State.SolidComposition, src, dst, frac);
+    }
+
+    private void MoveCondensedRows(LiquidComposition comp, int src, int dst, double frac)
+    {
+      if (!comp.uMoles.IsCreated) return;
+      for (int g = 0; g < State.GasCount; g++)
+      {
+        int s = State.GetRegionUMoleIndex(g, src);
+        int d = State.GetRegionUMoleIndex(g, dst);
+        long amount = comp.uMoles[s];
+        if (amount <= 0) continue;
+        long moved = frac >= 1.0 ? amount : (long)(amount * frac);
+        comp.uMoles[s] = amount - moved;
+        comp.uMoles[d] += moved;
+        if (comp.PreviousuMoles.IsCreated)
+        {
+          comp.PreviousuMoles[s] = comp.uMoles[s];
+          comp.PreviousuMoles[d] = comp.uMoles[d];
+        }
+      }
+    }
+
+    /// <summary>Zeroes a slot's liquid and solid rows before reuse.</summary>
+    private void ClearCondensed(int region)
+    {
+      for (int g = 0; g < State.GasCount; g++)
+      {
+        int i = State.GetRegionUMoleIndex(g, region);
+        if (State.LiquidComposition.uMoles.IsCreated) State.LiquidComposition.uMoles[i] = 0;
+        if (State.SolidComposition.uMoles.IsCreated) State.SolidComposition.uMoles[i] = 0;
+        if (State.LiquidComposition.PreviousuMoles.IsCreated) State.LiquidComposition.PreviousuMoles[i] = 0;
+        if (State.SolidComposition.PreviousuMoles.IsCreated) State.SolidComposition.PreviousuMoles[i] = 0;
+      }
     }
 
     private void AbsorbRegion(int dynRegIdx)
@@ -1259,7 +1349,9 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionStates.ActiveTicks[parentRegIdx] = HysteresisTicks;
       }
 
-      float dynECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx];
+      // A detached region's structure is its own cell's, which is no room's: blending it into the
+      // parent's would move energy into a room whose capacity never included it.
+      float dynECap = detached ? 0f : State.RegionPhysicsBuffer.EnclosingThermalCapacity[dynRegIdx];
       float parentECap = State.RegionPhysicsBuffer.EnclosingThermalCapacity[parentRegIdx];
       float totalECap = dynECap + parentECap;
       if (totalECap > 1e-6f)
@@ -1271,7 +1363,7 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[parentRegIdx] = blended;
       }
 
-      float dynICap = State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx];
+      float dynICap = detached ? 0f : State.RegionPhysicsBuffer.InternalMassThermalCapacity[dynRegIdx];
       float parentICap = State.RegionPhysicsBuffer.InternalMassThermalCapacity[parentRegIdx];
       float totalICap = dynICap + parentICap;
       if (totalICap > 1e-6f)
@@ -1299,6 +1391,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.InternalMassThermalConductance[dynRegIdx] = 0f;
       State.RegionPhysicsBuffer.RetainsLiquidPool[dynRegIdx] = 0;
       State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = 0;
+      State.RegionPhysicsBuffer.Floodable[dynRegIdx] = 0;
       State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = 0f;
 
       // ── Tombstone dynamic faces (zero-flux sentinel-sentinel) ─────────
@@ -1455,7 +1548,11 @@ namespace SolarWeb.Pneuma.Simulation
       for (int s = 0; s < AtmosphereGrid.MaxDynRegions; s++)
       {
         if (State.DynamicRegions.Parent[s] == -1)
+        {
+          // A freed slot may still hold condensed matter from an older build; start it dry.
+          ClearCondensed(State.DynamicRegionPoolStart + s);
           return s;
+        }
       }
       return -1;
     }

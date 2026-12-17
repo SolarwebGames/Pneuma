@@ -81,7 +81,8 @@ namespace SolarWeb.Pneuma.Simulation
           PressureResistances = batch.AnimalPressureResistance,
           VacuumResistances = batch.AnimalVacuumResistance,
 
-          Integrity = batch.AnimalIntegrity
+          Integrity = batch.AnimalIntegrity,
+          BreathingMode = batch.BreathingMode
         };
         var handle = job.ScheduleOrRun(batch.Count, 32, dependency);
         combined = JobHandle.CombineDependencies(combined, handle);

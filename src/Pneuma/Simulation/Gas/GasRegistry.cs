@@ -82,6 +82,7 @@ namespace SolarWeb.Pneuma.Gas
         MolarHeatCapacityCv = new NativeArray<float>(GasCount, Allocator.Persistent),
         CondensedMolarHeatCapacity = new NativeArray<float>(GasCount, Allocator.Persistent),
         LiquidMolarVolume = new NativeArray<float>(GasCount, Allocator.Persistent),
+        SolidMolarVolume = new NativeArray<float>(GasCount, Allocator.Persistent),
         EnthalpyOfFusion = new NativeArray<float>(GasCount, Allocator.Persistent),
         Solubility = new NativeArray<float>(GasCount, Allocator.Persistent),
         HenrySolubility = new NativeArray<float>(GasCount, Allocator.Persistent),
@@ -97,6 +98,8 @@ namespace SolarWeb.Pneuma.Gas
         AntoineA = new NativeArray<float>(GasCount, Allocator.Persistent),
         AntoineB = new NativeArray<float>(GasCount, Allocator.Persistent),
         AntoineC = new NativeArray<float>(GasCount, Allocator.Persistent),
+        VaporLatentReferenceK = new NativeArray<float>(GasCount, Allocator.Persistent),
+        CriticalTemperatureK = new NativeArray<float>(GasCount, Allocator.Persistent),
 
         MolarMassScaled = new NativeArray<float>(GasCount, Allocator.Persistent),
 
@@ -133,6 +136,8 @@ namespace SolarWeb.Pneuma.Gas
         GasData.CondensedMolarHeatCapacity[i] = SolarWeb.Pneuma.MathA.ThermalMath.CondensedMolarHeatCapacity(gas.Properties.AtomCount);
         GasData.LiquidMolarVolume[i] = SolarWeb.Pneuma.MathA.LiquidMath.LiquidMolarVolume(
             gas.Properties.LiquidMolarVolume_m3, gas.Properties.MolarMass);
+        GasData.SolidMolarVolume[i] = SolarWeb.Pneuma.MathA.LiquidMath.SolidMolarVolume(
+            gas.Properties.SolidMolarVolume_m3, GasData.LiquidMolarVolume[i]);
         GasData.Solubility[i] = System.Math.Max(0f, gas.Properties.SolubilityMolPerKgSolvent);
         GasData.HenrySolubility[i] = System.Math.Max(0f, gas.Properties.HenrySolubilityMolPerKgAtm) / 101.325f;
         GasData.EnthalpyOfFusion[i] = System.Math.Max(0f, gas.Properties.EnthalpyOfFusion_Jmol);
@@ -148,6 +153,8 @@ namespace SolarWeb.Pneuma.Gas
         GasData.AntoineA[i] = gas.Properties.AntoineA;
         GasData.AntoineB[i] = gas.Properties.AntoineB;
         GasData.AntoineC[i] = gas.Properties.AntoineC;
+        GasData.VaporLatentReferenceK[i] = gas.Properties.VaporLatentReferenceK > 0f ? gas.Properties.VaporLatentReferenceK : 298.15f;
+        GasData.CriticalTemperatureK[i] = System.Math.Max(0f, gas.Properties.CriticalTemperature_K);
 
         GasData.MolarMassScaled[i] = gas.Properties.MolarMass * 1e-6f;
 
@@ -195,7 +202,10 @@ namespace SolarWeb.Pneuma.Gas
         bool canTransition = GasData.AntoineA[i] != 0f;
         bool hasCondensedPhase = GasData.MeltingPoint_K[i] > 0f;
         bool dissolves = GasData.Solubility[i] > 0f || GasData.HenrySolubility[i] > 0f;
-        if (canTransition || hasCondensedPhase || dissolves) tempCondensable.Add(i);
+        // A declared liquid density means the species is meant to exist as a liquid (a sea, a
+        // flood), whether or not anything here can condense it.
+        bool declaresLiquid = AllGases[i].Properties.LiquidMolarVolume_m3 > 0f;
+        if (canTransition || hasCondensedPhase || dissolves || declaresLiquid) tempCondensable.Add(i);
       }
       GasData.CondensableGasCount = tempCondensable.Count;
       GasData.CondensableGasIndices = new NativeArray<int>(
@@ -322,6 +332,7 @@ namespace SolarWeb.Pneuma.Gas
       GasData.MolarHeatCapacityCv.SafeDispose();
       GasData.CondensedMolarHeatCapacity.SafeDispose();
       GasData.LiquidMolarVolume.SafeDispose();
+      GasData.SolidMolarVolume.SafeDispose();
       GasData.EnthalpyOfFusion.SafeDispose();
       GasData.Solubility.SafeDispose();
       GasData.HenrySolubility.SafeDispose();
@@ -337,6 +348,8 @@ namespace SolarWeb.Pneuma.Gas
       GasData.AntoineA.SafeDispose();
       GasData.AntoineB.SafeDispose();
       GasData.AntoineC.SafeDispose();
+      GasData.VaporLatentReferenceK.SafeDispose();
+      GasData.CriticalTemperatureK.SafeDispose();
 
       GasData.MolarMassScaled.SafeDispose();
       GasData.CondensableGasIndices.SafeDispose();

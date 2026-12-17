@@ -36,6 +36,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<long> SolidUMoles;                 // GasCount * RegionStride
     [ReadOnly] public NativeArray<float> CondensedMolarHeatCapacity; // [gas] J/mol/K
     [ReadOnly] public NativeArray<float> LiquidMolarVolume;          // [gas] m^3/mol
+    [ReadOnly] public NativeArray<float> SolidMolarVolume;           // [gas] m^3/mol; optional
     [ReadOnly] public NativeArray<int> CondensableGasIndices;
     public int CondensableGasCount;
     public float AmbientTemp;
@@ -59,6 +60,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<float> MixtureMolarCp;
     [NativeDisableParallelForRestriction] public NativeArray<float> CondensedHeatCapacity;
     [NativeDisableParallelForRestriction] public NativeArray<float> LiquidVolumeM3;
+    [NativeDisableParallelForRestriction] public NativeArray<float> SolidVolumeM3;
     [NativeDisableParallelForRestriction] public NativeArray<float> MolarFractions;   // GasCount * RegionStride
 
     public int GasCount;
@@ -104,7 +106,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       // region, quiescent or not: a pool's contents change through phase change and transport, which
       // need not make the region dirty.
       float* tLiqVol = stackalloc float[MaxBatch];
-      for (int j = 0; j < count; j++) tLiqVol[j] = 0f;
+      float* tSolVol = stackalloc float[MaxBatch];
+      for (int j = 0; j < count; j++) { tLiqVol[j] = 0f; tSolVol[j] = 0f; }
       if (CondensedHeatCapacity.IsCreated && LiquidUMoles.IsCreated && SolidUMoles.IsCreated)
       {
         float* tCond = stackalloc float[MaxBatch];
@@ -138,7 +141,24 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         for (int j = 0; j < count; j++) CondensedHeatCapacity[startIndex + j] = tCond[j];
         if (LiquidVolumeM3.IsCreated)
           for (int j = 0; j < count; j++) LiquidVolumeM3[startIndex + j] = tLiqVol[j];
+
+        // Ice: its own volume, which the gas loses as it does the liquid's. The kernel above counts
+        // the solid's heat capacity but sizes only the liquid, so the solid's volume is summed here
+        // from its own molar volume.
+        if (SolidMolarVolume.IsCreated)
+        {
+          for (int g = 0; g < GasCount; g++)
+          {
+            float vPerUMol = SolidMolarVolume[g] * 1e-6f;
+            if (vPerUMol <= 0f) continue;
+            long* row = solPtr + (g * RegionStride + startIndex);
+            for (int j = 0; j < count; j++)
+              if (row[j] > 0) tSolVol[j] += row[j] * vPerUMol;
+          }
+        }
       }
+      if (SolidVolumeM3.IsCreated)
+        for (int j = 0; j < count; j++) SolidVolumeM3[startIndex + j] = tSolVol[j];
 
       // Pass 2: molar fractions + Cp/Cv — uMoles is hot in L1 from pass 1.
       for (int g = 0; g < GasCount; g++)
@@ -164,7 +184,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float internalMassTempK = InternalMassTemperatureK[simIdx];
 
         // The gas has whatever the liquid leaves it.
-        float gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, tLiqVol[j]);
+        float gasVolume = SolarWeb.Pneuma.MathA.LiquidMath.GasVolume(volume, tLiqVol[j] + tSolVol[j]);
 
         float pressureKpa = 0f;
         if (volume >= 0.001f)

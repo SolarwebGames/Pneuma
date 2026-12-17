@@ -137,6 +137,8 @@ namespace SolarWeb.Pneuma.Simulation.Data
       int molarVolLen = r.ReadInt32();
       grid.GasLiquidMolarVolume = new float[molarVolLen];
       for (int i = 0; i < molarVolLen; i++) grid.GasLiquidMolarVolume[i] = r.ReadSingle();
+      // The format predates solid volumes: take the liquid's, as an undeclared species does.
+      grid.GasSolidMolarVolume = (float[])grid.GasLiquidMolarVolume.Clone();
 
       grid.AmbientEnvironment = new ExternalEnvironment
       {
