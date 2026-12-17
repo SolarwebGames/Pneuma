@@ -58,6 +58,11 @@ namespace SolarWeb.Pneuma.Planetary
     public float WindBonus;
     public float CloudCover;
     public float GridCloudCover;
+    public float ConvectiveCloud;
+    public float Moisture;
+    public float VerticalVelocity;
+    public float WindLonRadPerSec;
+    public float WindLatRadPerSec;
     public float PrecipitationRate;
     public float AcidIntensity;
     public float LightningRisk;
@@ -191,7 +196,7 @@ namespace SolarWeb.Pneuma.Planetary
         var sys = CreateSystemForChemistry(planet, CurrentIndices, initial: true);
         if (sys != null) systems.Add(sys);
       }
-      Grid.SeedFromChemistry(CurrentIndices, systems);
+      Grid.SeedFromChemistry(CurrentIndices, systems, Surface, SolarClockSeconds);
     }
 
     /// <summary>Refreshes chemistry indices and sky tint without advancing time.</summary>
@@ -201,6 +206,13 @@ namespace SolarWeb.Pneuma.Planetary
       CurrentIndices = indices;
       CurrentSkyTint = tint;
     }
+
+    /// <summary>
+    /// Recomputes derived grid fields (wind, vertical velocity, precipitation) from the current
+    /// chemistry, systems, surface, and solar clock without advancing time.
+    /// </summary>
+    public void RefreshGridDerivedFields() =>
+      Grid.RefreshDerivedFields(systems, CurrentIndices, Surface, SolarClockSeconds);
 
     /// <summary>Advances all planetary weather systems and applies two-way chemical feedback.</summary>
     public void Step(PlanetaryAtmosphere planet, double dtSeconds)
@@ -215,7 +227,16 @@ namespace SolarWeb.Pneuma.Planetary
       for (int i = systems.Count - 1; i >= 0; i--)
       {
         var s = systems[i];
-        float support = PlanetaryWeatherChemistry.SupportFor(s.Kind, idx) * SiteFactor(PlanetaryWeatherKinds.Get(s.Kind), s.LatitudeRad, s.LongitudeRad);
+        var profile = PlanetaryWeatherKinds.Get(s.Kind);
+        float support = PlanetaryWeatherChemistry.SupportFor(s.Kind, idx) * SiteFactor(profile, s.LatitudeRad, s.LongitudeRad);
+        // Grid-coupled cyclogenesis/cyclolysis: moisture-driven storms strengthen over moist air and weaken over dry interiors/high terrain.
+        if (!profile.IsCalm && (profile.GridAffinity & PlanetaryGridAffinity.Moisture) != 0)
+        {
+          var gs = Grid.SampleBilinear(s.LatitudeRad, s.LongitudeRad);
+          float moistMod = Math.Clamp(0.75f + 0.55f * gs.Moisture, 0.70f, 1.25f);
+          float elevDrag = Surface != null ? (1f - 0.25f * Surface.Elevation[PlanetarySurfaceMask.CellAt(s.LatitudeRad, s.LongitudeRad)]) : 1f;
+          support *= moistMod * elevDrag;
+        }
         s.Advance(dtSeconds, idx.DynamicEnergy, support);
         if (s.IsExpired || idx.DynamicEnergy <= 0.01f)
           systems.RemoveAt(i);
@@ -227,8 +248,8 @@ namespace SolarWeb.Pneuma.Planetary
       // 2. Apply two-way atmospheric chemistry feedback.
       ApplyAtmosphericFeedback(planet, dtSeconds);
 
-      // 3. Step the global temperature, cloud, and gas advection grid.
-      Grid.Step(planet, systems, idx, dtSeconds);
+      // 3. Step the global wind, vertical motion, moisture, temperature, cloud, and gas advection grid.
+      Grid.Step(planet, systems, idx, dtSeconds, Surface, SolarClockSeconds);
 
       // 4. Spawn new systems when below target count.
       int target = TargetSystemCount(idx);
@@ -361,8 +382,40 @@ namespace SolarWeb.Pneuma.Planetary
       return sys;
     }
 
-    /// <summary>Samples combined planetary weather influence (fronts + global advection grid) at a surface coordinate.</summary>
-    public LocalWeatherSample SampleAt(float latRad, float lonRad, float localTempK = 288f)
+    /// <summary>
+    /// Samples combined planetary weather influence (fronts + global advection grid) at a surface
+    /// coordinate. With <paramref name="planet"/>, each gas perturbation is held within the planet's
+    /// own share of that gas (see <see cref="LimitToPlanet"/>).
+    /// </summary>
+    public LocalWeatherSample SampleAt(float latRad, float lonRad, float localTempK = 288f, PlanetaryAtmosphere? planet = null)
+    {
+      var sample = SampleUnlimited(latRad, lonRad, localTempK);
+      if (planet != null) LimitToPlanet(sample, planet);
+      return sample;
+    }
+
+    /// <summary>
+    /// Weather moves and concentrates the gases a planet has; it does not make them. A front's
+    /// gas effects and the grid's advected anomalies are absolute shares (a sulfide front adds 0.8%
+    /// H2S), so once terraforming had stripped the planet of hydrogen sulfide and methane, passing
+    /// fronts and stale anomalies still put a quarter of a percent of each back into the sky. Each
+    /// perturbation is held to ±(the planet's own share): weather can at most double a gas locally
+    /// or clear it, and adds nothing the planet lacks. On a native world the shares dwarf the
+    /// effects (12% H2S against 0.8%), so nothing changes there.
+    /// </summary>
+    public static void LimitToPlanet(LocalWeatherSample sample, PlanetaryAtmosphere planet)
+    {
+      if (sample.GasPerturbations.Count == 0) return;
+      var keys = new List<string>(sample.GasPerturbations.Keys);
+      foreach (string formula in keys)
+      {
+        float share = (float)planet.Fraction(formula);
+        float delta = sample.GasPerturbations[formula];
+        sample.GasPerturbations[formula] = Math.Clamp(delta, -share, share);
+      }
+    }
+
+    private LocalWeatherSample SampleUnlimited(float latRad, float lonRad, float localTempK)
     {
       var sample = new LocalWeatherSample();
       float bestInf = 0f;
@@ -371,6 +424,12 @@ namespace SolarWeb.Pneuma.Planetary
       var gridSample = Grid.SampleBilinear(latRad, lonRad);
       sample.GridCloudCover = gridSample.CloudDensity;
       sample.CloudCover = gridSample.CloudDensity;
+      sample.ConvectiveCloud = gridSample.ConvectiveCloud;
+      sample.Moisture = gridSample.Moisture;
+      sample.VerticalVelocity = gridSample.VerticalVelocity;
+      sample.WindLonRadPerSec = gridSample.WindLonRadPerSec;
+      sample.WindLatRadPerSec = gridSample.WindLatRadPerSec;
+      sample.PrecipitationRate = gridSample.PrecipitationRate * 0.45f;
 
       Grid.SampleGases(latRad, lonRad, gridGasScratch);
       foreach (var (formula, delta) in gridGasScratch)

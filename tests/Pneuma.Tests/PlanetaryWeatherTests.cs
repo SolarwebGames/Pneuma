@@ -57,6 +57,36 @@ public sealed class PlanetaryWeatherTests
     };
 
     [Test]
+    public void WeatherGasEffects_AreHeldToWhatThePlanetHas()
+    {
+        // A sulfide front adds 0.8% H2S. Over native Ketha (12% H2S) that stands; over a planet
+        // terraformed free of it, weather has nothing to concentrate and adds none.
+        var native = new PlanetaryAtmosphere(Ketha(), RefMol);
+        var clean = new PlanetaryAtmosphere(Ketha(), RefMol);
+        clean.SetComposition(new Dictionary<string, double> { ["N2"] = 0.77, ["O2"] = 0.23 }, 103f);
+
+        LocalWeatherSample Front()
+        {
+            var s = new LocalWeatherSample();
+            s.GasPerturbations["H2S"] = 0.008f;
+            s.GasPerturbations["N2"] = -0.008f;
+            return s;
+        }
+
+        var overNative = Front();
+        PlanetaryWeatherSimulation.LimitToPlanet(overNative, native);
+        var overClean = Front();
+        PlanetaryWeatherSimulation.LimitToPlanet(overClean, clean);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(overNative.GasPerturbations["H2S"], Is.EqualTo(0.008f), "A native sky keeps the front's H2S");
+            Assert.That(overClean.GasPerturbations["H2S"], Is.EqualTo(0f), "No H2S on the planet: the front adds none");
+            Assert.That(overClean.GasPerturbations["N2"], Is.EqualTo(-0.008f), "Gases the planet has still move");
+        });
+    }
+
+    [Test]
     public void ChemistryIndices_DifferBetweenEarthKethaAndVacuum()
     {
         var earth = new PlanetaryAtmosphere(Earth(), RefMol);
@@ -380,6 +410,44 @@ public sealed class PlanetaryWeatherTests
     }
 
     [Test]
+    public void SaveLoad_RefreshGridDerivedFieldsPopulatesWindAndUpliftImmediately()
+    {
+        var planetA = new PlanetaryAtmosphere(Ketha(), RefMol);
+        var simA = new PlanetaryWeatherSimulation(314159);
+        simA.SeedInitialSystems(planetA);
+        simA.Step(planetA, Day * 0.5);
+        // Step one realistic RimWorld interval (250 ticks = 4.17 s) so simA's cached wind reflects current temperature.
+        simA.Step(planetA, 250.0 / 60.0);
+
+        var snapshot = simA.ExportState();
+
+        var planetB = new PlanetaryAtmosphere(Ketha(), RefMol);
+        planetB.Restore(planetA.Moles.ToDictionary(k => k.Key, k => k.Value), planetA.FloraHealth, planetA.FaunaHealth, planetA.MatHealth, planetA.Revision);
+        var simB = new PlanetaryWeatherSimulation(1);
+        simB.Restore(snapshot);
+        simB.RefreshChemistry(planetB);
+        simB.RefreshGridDerivedFields();
+
+        float maxWindLonB = 0f, maxWindLatB = 0f, maxUpliftB = 0f;
+        float maxWindLonDiff = 0f;
+        for (int i = 0; i < PlanetaryAtmosphereGrid.CellCount; i++)
+        {
+            maxWindLonB = MathF.Max(maxWindLonB, MathF.Abs(simB.Grid.WindLon[i]));
+            maxWindLatB = MathF.Max(maxWindLatB, MathF.Abs(simB.Grid.WindLat[i]));
+            maxUpliftB = MathF.Max(maxUpliftB, MathF.Abs(simB.Grid.VerticalVelocity[i]));
+            maxWindLonDiff = MathF.Max(maxWindLonDiff, MathF.Abs(simB.Grid.WindLon[i] - simA.Grid.WindLon[i]));
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(maxWindLonB, Is.GreaterThan(1e-4f), "Restored grid should have non-zero zonal wind before the first Step.");
+            Assert.That(maxWindLatB, Is.GreaterThan(1e-5f), "Restored grid should have non-zero meridional wind before the first Step.");
+            Assert.That(maxUpliftB, Is.GreaterThan(0.05f), "Restored grid should have non-zero vertical velocity before the first Step.");
+            Assert.That(maxWindLonDiff, Is.LessThan(2e-4f), "Recomputed zonal wind should closely match pre-save wind.");
+        });
+    }
+
+    [Test]
     public void GridAdvection_MovesTemperatureAndGasPlumeDownwind()
     {
         var planet = new PlanetaryAtmosphere(Earth(), RefMol);
@@ -492,6 +560,145 @@ public sealed class PlanetaryWeatherTests
             Assert.That(acrossInf, Is.EqualTo(0f), "Elongated front should fall off faster across its minor axis.");
             Assert.That(center.TemperatureAnomalyC, Is.LessThan(-5f), "ColdFront should produce a negative temperature anomaly.");
             Assert.That(center.DominantFrontType, Is.EqualTo(PlanetaryFrontType.ColdFront));
+        });
+    }
+
+    [Test]
+    public void CycloneWindField_SpinsCounterClockwiseInNorth_AndClockwiseInSouth()
+    {
+        var planet = new PlanetaryAtmosphere(Earth(), RefMol);
+        var simNorth = new PlanetaryWeatherSimulation(901);
+        simNorth.RefreshChemistry(planet);
+        simNorth.SpawnSystemAt(PlanetaryWeatherKind.WaterCyclone, 0.70f, 0f, intensity: 0.95f, radiusRad: 0.30f);
+        simNorth.Step(planet, 60.0);
+
+        // East of a Northern Hemisphere low, CCW circulation blows northward (+WindLat); west blows southward (-WindLat).
+        var nhEast = simNorth.Grid.SampleBilinear(0.70f, 0.22f);
+        var nhWest = simNorth.Grid.SampleBilinear(0.70f, -0.22f);
+
+        var simSouth = new PlanetaryWeatherSimulation(902);
+        simSouth.RefreshChemistry(planet);
+        simSouth.SpawnSystemAt(PlanetaryWeatherKind.WaterCyclone, -0.70f, 0f, intensity: 0.95f, radiusRad: 0.30f);
+        simSouth.Step(planet, 60.0);
+
+        // East of a Southern Hemisphere low, CW circulation blows southward (-WindLat); west blows northward (+WindLat).
+        var shEast = simSouth.Grid.SampleBilinear(-0.70f, 0.22f);
+        var shWest = simSouth.Grid.SampleBilinear(-0.70f, -0.22f);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(nhEast.WindLatRadPerSec, Is.GreaterThan(nhWest.WindLatRadPerSec), "NH cyclone should circulate counter-clockwise.");
+            Assert.That(shEast.WindLatRadPerSec, Is.LessThan(shWest.WindLatRadPerSec), "SH cyclone should circulate clockwise.");
+            Assert.That(simNorth.Grid.SampleBilinear(0.70f, 0f).VerticalVelocity, Is.GreaterThan(0.15f), "Cyclone core should exhibit upward vertical velocity.");
+        });
+    }
+
+    [Test]
+    public void CloudMicrophysics_FormsInCycloneUplift_AndBreaksUpInClearHighSubsidence()
+    {
+        var planet = new PlanetaryAtmosphere(Earth(), RefMol);
+        var sim = new PlanetaryWeatherSimulation(903);
+        sim.RefreshChemistry(planet);
+        sim.Grid.SeedFromChemistry(sim.CurrentIndices, Array.Empty<PlanetaryWeatherSystem>());
+
+        float lat = 0.65f;
+        sim.SpawnSystemAt(PlanetaryWeatherKind.WaterCyclone, lat, -1.2f, intensity: 0.95f, radiusRad: 0.32f, lifetimeDays: 5f);
+        sim.SpawnSystemAt(PlanetaryWeatherKind.ClearHigh, lat, 1.2f, intensity: 0.95f, radiusRad: 0.35f, lifetimeDays: 5f);
+
+        for (int i = 0; i < 6; i++)
+            sim.Grid.Step(planet, sim.Systems, sim.CurrentIndices, Day * 0.15);
+
+        var underCyclone = sim.Grid.SampleBilinear(lat, -1.2f);
+        var underHigh = sim.Grid.SampleBilinear(lat, 1.2f);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(underCyclone.VerticalVelocity, Is.GreaterThan(0.1f), "Cyclone should produce rising air.");
+            Assert.That(underHigh.VerticalVelocity, Is.LessThan(-0.1f), "ClearHigh ridge should produce subsiding air.");
+            Assert.That(underCyclone.CloudDensity, Is.GreaterThan(underHigh.CloudDensity + 0.25f), "Rising cyclone air should hold dense clouds while subsiding high-pressure air breaks clouds up.");
+            Assert.That(underCyclone.ConvectiveCloud, Is.GreaterThan(underHigh.ConvectiveCloud), "Cyclone uplift should build convective storm tops.");
+        });
+    }
+
+    [Test]
+    public void OrographicLift_FormsCloudsWindward_AndClearsRainShadowLeeward()
+    {
+        var planet = new PlanetaryAtmosphere(Earth(), RefMol);
+        var sim = new PlanetaryWeatherSimulation(904);
+        sim.RefreshChemistry(planet);
+
+        // Build a north-south mountain ridge centered at lon = 0 in the mid-latitude westerlies (wind blows west -> east).
+        var surface = new PlanetarySurfaceMask();
+        for (int iLat = 0; iLat < PlanetaryAtmosphereGrid.LatCount; iLat++)
+        {
+            for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
+            {
+                float lon = PlanetaryAtmosphereGrid.CellLonRad(iLon);
+                float ridge = MathF.Exp(-MathF.Pow(lon / 0.16f, 2f));
+                float ocean = lon < -0.25f ? 1f : 0f;
+                surface.SetCell(PlanetaryAtmosphereGrid.CellIndex(iLat, iLon), ocean, 0f, 0f, ridge);
+            }
+        }
+        sim.Surface = surface;
+        sim.Grid.SeedFromChemistry(sim.CurrentIndices, Array.Empty<PlanetaryWeatherSystem>(), surface);
+
+        float midLat = 45f * (MathF.PI / 180f);
+        for (int i = 0; i < 6; i++)
+            sim.Grid.Step(planet, Array.Empty<PlanetaryWeatherSystem>(), sim.CurrentIndices, Day * 0.12, surface, i * 120.0);
+
+        // Windward slope (west of crest, lon = -0.14) rises; leeward slope (east of crest, lon = +0.18) descends.
+        var windward = sim.Grid.SampleBilinear(midLat, -0.14f);
+        var leeward = sim.Grid.SampleBilinear(midLat, 0.18f);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(windward.VerticalVelocity, Is.GreaterThan(leeward.VerticalVelocity), "Westerlies climbing the ridge should lift air windward and force subsidence leeward.");
+            Assert.That(windward.CloudDensity, Is.GreaterThan(leeward.CloudDensity), "Windward slope should condense more cloud than the leeward rain shadow.");
+        });
+    }
+
+    [Test]
+    public void LegacyGridAndDepositsRestore_ResamplesCleanly_AndConservesDepositMoles()
+    {
+        // Construct a legacy 12×24 grid snapshot and 12×24 deposits snapshot.
+        const int oldLat = 12, oldLon = 24, oldCells = oldLat * oldLon;
+        var legacyGrid = new PlanetaryAtmosphereGridState
+        {
+            TempAnomalyC = new float[oldCells],
+            CloudDensity = new float[oldCells],
+            GasFormulas = new[] { "OS2" },
+            GasAnomalies = new float[oldCells],
+        };
+        for (int iLat = 0; iLat < oldLat; iLat++)
+        {
+            for (int iLon = 0; iLon < oldLon; iLon++)
+            {
+                int c = iLat * oldLon + iLon;
+                legacyGrid.TempAnomalyC[c] = iLat >= oldLat / 2 ? 6f : -6f;
+                legacyGrid.CloudDensity[c] = 0.7f;
+                legacyGrid.GasAnomalies[c] = 0.01f;
+            }
+        }
+
+        var grid = new PlanetaryAtmosphereGrid();
+        grid.Restore(legacyGrid);
+
+        var legacyDeposits = new PlanetarySurfaceDepositsState
+        {
+            Materials = new[] { PlanetaryDepositMaterials.Water },
+            Moles = new double[oldCells],
+        };
+        legacyDeposits.Moles[5 * oldLon + 10] = 1000.0;
+        var deposits = new PlanetarySurfaceDeposits();
+        deposits.Restore(legacyDeposits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(grid.SampleBilinear(0.8f, 0f).TempAnomalyC, Is.GreaterThan(4f), "Resampled northern hemisphere should preserve warm anomaly.");
+            Assert.That(grid.SampleBilinear(-0.8f, 0f).TempAnomalyC, Is.LessThan(-4f), "Resampled southern hemisphere should preserve cold anomaly.");
+            Assert.That(grid.SampleBilinear(0f, 0f).CloudDensity, Is.EqualTo(0.7f).Within(0.05f));
+            Assert.That(grid.SampleGas(0f, 0f, "OS2"), Is.EqualTo(0.01f).Within(1e-4f));
+            Assert.That(deposits.Total(PlanetaryDepositMaterials.Water), Is.EqualTo(1000.0).Within(1e-6), "Resampling legacy deposits must strictly conserve total moles.");
         });
     }
 }

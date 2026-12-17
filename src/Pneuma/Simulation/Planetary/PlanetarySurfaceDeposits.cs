@@ -122,12 +122,50 @@ namespace SolarWeb.Pneuma.Planetary
     public void Restore(PlanetarySurfaceDepositsState? state)
     {
       Array.Clear(moles);
-      if (state?.Materials == null || state.Moles == null || state.Moles.Length != state.Materials.Length * Cells) return;
-      for (int m = 0; m < state.Materials.Length; m++)
+      if (state?.Materials == null || state.Moles == null || state.Materials.Length == 0) return;
+
+      int matCount = state.Materials.Length;
+      if (state.Moles.Length == matCount * Cells)
+      {
+        for (int m = 0; m < matCount; m++)
+        {
+          if (string.IsNullOrEmpty(state.Materials[m])) continue;
+          int slot = Track(state.Materials[m]);
+          Array.Copy(state.Moles, m * Cells, moles, slot * Cells, Cells);
+        }
+        return;
+      }
+
+      // Legacy grid size (e.g. 12x24 -> 48x96): distribute each old cell evenly across its covered new cells
+      // so total deposited moles are strictly conserved.
+      if (state.Moles.Length % matCount != 0) return;
+      int oldCells = state.Moles.Length / matCount;
+      if (!PlanetaryAtmosphereGrid.TryInferDimensions(oldCells, out int oldLat, out int oldLon)) return;
+
+      for (int m = 0; m < matCount; m++)
       {
         if (string.IsNullOrEmpty(state.Materials[m])) continue;
         int slot = Track(state.Materials[m]);
-        Array.Copy(state.Moles, m * Cells, moles, slot * Cells, Cells);
+        int dstBase = slot * Cells;
+        int srcBase = m * oldCells;
+
+        for (int oLat = 0; oLat < oldLat; oLat++)
+        {
+          int nLat0 = oLat * PlanetaryAtmosphereGrid.LatCount / oldLat;
+          int nLat1 = Math.Max(nLat0 + 1, (oLat + 1) * PlanetaryAtmosphereGrid.LatCount / oldLat);
+          for (int oLon = 0; oLon < oldLon; oLon++)
+          {
+            double val = state.Moles[srcBase + oLat * oldLon + oLon];
+            if (val <= 0) continue;
+            int nLon0 = oLon * PlanetaryAtmosphereGrid.LonCount / oldLon;
+            int nLon1 = Math.Max(nLon0 + 1, (oLon + 1) * PlanetaryAtmosphereGrid.LonCount / oldLon);
+            int subCount = (nLat1 - nLat0) * (nLon1 - nLon0);
+            double share = val / subCount;
+            for (int nLat = nLat0; nLat < nLat1; nLat++)
+              for (int nLon = nLon0; nLon < nLon1; nLon++)
+                moles[dstBase + PlanetaryAtmosphereGrid.CellIndex(nLat, nLon)] += share;
+          }
+        }
       }
     }
   }
