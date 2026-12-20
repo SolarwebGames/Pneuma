@@ -39,10 +39,14 @@ namespace SolarWeb.Pneuma.Simulation
 
     public JobHandle DoCalculateRoomTemperatureDeltas(JobHandle dependency = default)
     {
+      // The deltas move vanilla's stored room temperature toward the room mean AggregateRoomData
+      // reports, which is operative; measured in gas they would never settle and walk the stored value
+      // by the gas-to-operative gap every sync.
+      dependency = DoComputeOperativeTemperature(dependency);
       var handle = new CalculateRoomTemperatureDeltas
       {
         RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
-        TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        TemperatureK = State.RegionPhysicsBuffer.OperativeTemperatureK,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         RoomCurrentTemperatureK = State.RegionPhysicsBuffer.RoomCurrentTemperatureK,
         RegionRoomTempDeltas = State.RegionStates.RegionRoomTempDeltas,
@@ -54,14 +58,42 @@ namespace SolarWeb.Pneuma.Simulation
       return AtmosphereManager.CompleteIfNeeded(handle);
     }
 
+    /// <summary>
+    /// Refills RegionPhysicsBuffer.OperativeTemperatureK for every slot from the current node
+    /// temperatures. Cheap and stateless, so each reader (the danger scan, the room aggregation)
+    /// calls it right before it reads rather than relying on a value left from an earlier stage.
+    /// </summary>
+    public JobHandle DoComputeOperativeTemperature(JobHandle dependency = default)
+    {
+      var phys = State.RegionPhysicsBuffer;
+      var handle = new SolarWeb.Pneuma.Jobs.Thermal.ComputeOperativeTemperature
+      {
+        TemperatureK = phys.TemperatureK,
+        PressureKpa = State.RegionGasComposition.PressureKpa,
+        MixtureMolarCp = phys.MixtureMolarCp,
+        EnclosingTemperatureK = phys.EnclosingTemperatureK,
+        EnclosingThermalCapacity = phys.EnclosingThermalCapacity,
+        EnclosingThermalConductance = phys.EnclosingThermalConductance,
+        InternalMassTemperatureK = phys.InternalMassTemperatureK,
+        InternalMassThermalCapacity = phys.InternalMassThermalCapacity,
+        InternalMassThermalConductance = phys.InternalMassThermalConductance,
+        SentinelIndex = State.SentinelRegionIndex,
+        OperativeTemperatureK = phys.OperativeTemperatureK,
+      }.ScheduleOrRun(phys.OperativeTemperatureK.Length, 256, dependency);
+
+      return AtmosphereManager.CompleteIfNeeded(handle);
+    }
+
     public JobHandle DoAggregateRoomData(JobHandle dependency = default)
     {
+      // Room temperature is what the room's occupants feel (vanilla Room.Temperature reads it).
+      dependency = DoComputeOperativeTemperature(dependency);
       var handle = new AggregateRoomData
       {
         RegionToRoomIndex = State.RegionStates.RegionToRoomIndex,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
         RegionPressureKpa = State.RegionGasComposition.PressureKpa,
-        RegionTemperatureK = State.RegionPhysicsBuffer.TemperatureK,
+        RegionTemperatureK = State.RegionPhysicsBuffer.OperativeTemperatureK,
         RegionRoomTempDeltas = State.RegionStates.RegionRoomTempDeltas,
 
         FaceRegionA = State.RegionFaceBuffer.FaceRegionA,

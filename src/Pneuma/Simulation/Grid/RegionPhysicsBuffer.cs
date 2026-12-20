@@ -71,6 +71,14 @@ public class RegionPhysicsBuffer : IDisposable
   public NativeArray<float> InternalMassThermalConductance; // W/K, gas↔mass interface
   public NativeArray<float> InternalMassGasHeatFlux;        // transient, J per tick
 
+  /// <summary>
+  /// Derived, never saved: the temperature a pawn, plant or item in the region feels, its air and
+  /// surfaces blended by ThermalMath.OperativeTemperatureK. Refilled by ComputeOperativeTemperature
+  /// before the danger scan and the room aggregation read it. Devices that measure the air read
+  /// TemperatureK.
+  /// </summary>
+  public NativeArray<float> OperativeTemperatureK;
+
   // Advective heat terms, split out per region so the heat budget can attribute a tick instead of
   // lumping everything transport did into one residual. All transient, J per tick, overwritten by
   // ApplyRegionAdvectiveThermal / ApplyDynamicAdvectiveThermal each tick they touch a region.
@@ -144,6 +152,7 @@ public class RegionPhysicsBuffer : IDisposable
     PreviousInternalMassTemperatureK.Resize(stride);
     InternalMassThermalConductance.Resize(stride);
     InternalMassGasHeatFlux.Resize(stride);
+    OperativeTemperatureK.Resize(stride);
 
     AdvectiveEnthalpyJoules.Resize(stride);
     FlowWorkJoules.Resize(stride);
@@ -190,6 +199,7 @@ public class RegionPhysicsBuffer : IDisposable
     PreviousInternalMassTemperatureK.SafeDispose();
     InternalMassThermalConductance.SafeDispose();
     InternalMassGasHeatFlux.SafeDispose();
+    OperativeTemperatureK.SafeDispose();
 
     AdvectiveEnthalpyJoules.SafeDispose();
     FlowWorkJoules.SafeDispose();

@@ -531,6 +531,51 @@ namespace SolarWeb.Pneuma.MathA
       return pFactor * cpRatio;
     }
 
+    /// <summary>
+    /// Linearized radiative exchange between a warm object and the surfaces around it, W/(m²·K):
+    /// 4·ε·σ·T³ with ε ≈ 0.9 near room temperature. It needs no gas, so it is what remains in vacuum.
+    /// </summary>
+    public const float RadiativeFilmCoefficientWm2K = 5f;
+
+    /// <summary>
+    /// Fraction of an object's heat exchange with a room carried by its air rather than radiated to
+    /// the room's surfaces: h_c / (h_c + h_r). About one half at one atmosphere, falling to zero in
+    /// vacuum as the convective film does. It decides both where heat released in a room goes and how
+    /// much the air counts toward the temperature an object there feels.
+    /// </summary>
+    public static float ConvectiveShare(float pressureKpa, float mixtureMolarCp)
+    {
+      float hc = IndoorFilmCoefficientWm2K * FilmGasFactor(pressureKpa, mixtureMolarCp);
+      return hc / (hc + RadiativeFilmCoefficientWm2K);
+    }
+
+    /// <summary>
+    /// Mean temperature of the surfaces a region's occupants see: its shell and internal mass, each
+    /// weighted by its one-atmosphere film conductance, which is proportional to its exposed area. A
+    /// node lighter than <see cref="MinShellCapacityJK"/> is no surface. NaN when there is none.
+    /// </summary>
+    public static float MeanRadiantTemperatureK(float shellK, float shellCapacityJK, float shellConductance,
+                                                float massK, float massCapacityJK, float massConductance)
+    {
+      float ws = shellCapacityJK >= MinShellCapacityJK ? math.max(0f, shellConductance) : 0f;
+      float wm = massCapacityJK >= MinShellCapacityJK ? math.max(0f, massConductance) : 0f;
+      float w = ws + wm;
+      return w > 0f ? (shellK * ws + massK * wm) / w : float.NaN;
+    }
+
+    /// <summary>
+    /// Operative temperature: what a pawn, plant or item in the region feels, the air and the
+    /// surrounding surfaces weighted by <see cref="ConvectiveShare"/>. In vacuum it is the surfaces'
+    /// temperature, so a few residual moles flashed hot read as nothing; with no surfaces it is the air.
+    /// Devices that measure or control the air itself read the gas temperature instead.
+    /// </summary>
+    public static float OperativeTemperatureK(float gasK, float pressureKpa, float mixtureMolarCp, float meanRadiantK)
+    {
+      if (float.IsNaN(meanRadiantK)) return gasK;
+      float w = ConvectiveShare(pressureKpa, mixtureMolarCp);
+      return w * gasK + (1f - w) * meanRadiantK;
+    }
+
     /// <summary>Two conductances (W/K) in series. Zero if either path is broken.</summary>
     public static float SeriesConductance(float a, float b)
     {
