@@ -1010,11 +1010,13 @@ namespace SolarWeb.Pneuma.Simulation
 			public readonly string Source;
 			public readonly int ExpirySimTick;
 			public readonly float AdvectionRate; // µmol/s TOTAL forced airflow, split across the cell's permeable faces; 0 = diffusion only
+			public readonly bool InjectIntoEnclosingRegion; // heat the space around the cell, not the cell itself
 
 			public HeatSource(int thermostatWorldIdx, float energyPerGameTick, float targetTempK,
 												bool runWhileBelowTarget, float injectCutoffTempK, string source, int expirySimTick,
-												float advectionRate = 0f)
+												float advectionRate = 0f, bool injectIntoEnclosingRegion = false)
 			{
+				InjectIntoEnclosingRegion = injectIntoEnclosingRegion;
 				ThermostatWorldIdx = thermostatWorldIdx;
 				EnergyPerGameTick = energyPerGameTick;
 				TargetTempK = targetTempK;
@@ -1037,20 +1039,24 @@ namespace SolarWeb.Pneuma.Simulation
 		/// than stacking. Lapses <paramref name="ttlSimTicks"/> after the last refresh, which stops a
 		/// despawned appliance without needing a teardown hook.
 		///
+		/// <paramref name="injectIntoEnclosingRegion"/> injects into the region enclosing the cell (a split
+		/// cell's parent) rather than the cell's own region.
+		///
 		/// <paramref name="injectCutoffTempK"/> trips the source off when the injection region itself
 		/// runs away — above the cutoff for a heat-adding source, below it for a heat-removing one.
 		/// Pass NaN for no limit.
 		/// </summary>
 		public void SetHeatSource(int injectWorldIdx, int thermostatWorldIdx, float energyPerGameTick,
 															float targetTempK, bool runWhileBelowTarget, string source, int ttlSimTicks,
-															float injectCutoffTempK = float.NaN, float advectionRate = 0f)
+															float injectCutoffTempK = float.NaN, float advectionRate = 0f,
+															bool injectIntoEnclosingRegion = false)
 		{
 			if (injectWorldIdx < 0 || injectWorldIdx >= State.WorldCellCount) return;
 			if (thermostatWorldIdx < 0 || thermostatWorldIdx >= State.WorldCellCount) return;
 
 			heatSources[injectWorldIdx] = new HeatSource(
 					thermostatWorldIdx, energyPerGameTick, targetTempK, runWhileBelowTarget,
-					injectCutoffTempK, source, SimulationStep + ttlSimTicks, advectionRate);
+					injectCutoffTempK, source, SimulationStep + ttlSimTicks, advectionRate, injectIntoEnclosingRegion);
 		}
 
 		/// <summary>
@@ -1114,7 +1120,10 @@ namespace SolarWeb.Pneuma.Simulation
 						: senseTempK > src.TargetTempK;
 				if (!calling) continue;
 
-				int injectReg = worldToRegion[kvp.Key];
+				// An appliance that blows into the space around it (a fan heater filling its own tile)
+				// heats the region enclosing its cell: the cell's own few moles of air cannot carry rated
+				// power except by flashing to ~15 000 K.
+				int injectReg = src.InjectIntoEnclosingRegion ? ResolveEnclosingRegion(kvp.Key) : worldToRegion[kvp.Key];
 				if (injectReg < 0 || injectReg >= tempLen) continue;
 
 				// Over-temperature trip on the element itself, in whichever direction it is driving.
