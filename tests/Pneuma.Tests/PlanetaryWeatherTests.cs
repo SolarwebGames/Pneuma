@@ -524,6 +524,9 @@ public sealed class PlanetaryWeatherTests
         var planet = new PlanetaryAtmosphere(Earth(), RefMol);
         var sim = new PlanetaryWeatherSimulation(404);
         sim.RefreshChemistry(planet);
+        // Start from a seeded (moist) atmosphere: from bone-dry air, half a day of evaporation does not
+        // reach saturation anywhere, so neither anomaly would condense.
+        sim.Grid.SeedFromChemistry(sim.CurrentIndices, Array.Empty<PlanetaryWeatherSystem>());
 
         float lat = 0.1f;
         sim.Grid.InjectPlume(lat, -1.0f, "H2O", 0f, tempDeltaC: -12f);

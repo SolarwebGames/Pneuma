@@ -32,6 +32,8 @@ namespace SolarWeb.Pneuma.Planetary
     public float[] CloudDensity = Array.Empty<float>();
     public float[] Moisture = Array.Empty<float>();
     public float[] ConvectiveCloud = Array.Empty<float>();
+    /// <summary>Advected uplift disturbance field (empty in older saves: starts calm).</summary>
+    public float[] Disturbance = Array.Empty<float>();
     /// <summary>Formula of each gas block in <see cref="GasAnomalies"/>.</summary>
     public string[] GasFormulas = Array.Empty<string>();
     /// <summary>Gas-major anomalies: block g (of <see cref="PlanetaryAtmosphereGrid.CellCount"/> cells) belongs to <see cref="GasFormulas"/>[g].</summary>
@@ -79,11 +81,27 @@ namespace SolarWeb.Pneuma.Planetary
     private readonly float[] windLon = new float[CellCount];
     private readonly float[] windLat = new float[CellCount];
     private readonly float[] precipitationRate = new float[CellCount];
+    /// <summary>
+    /// Advected uplift perturbation (signed, -1..1): convective clusters and baroclinic eddies that form,
+    /// drift with the wind and decay, so cloud grows and dies in travelling patches instead of sitting
+    /// on the fixed forcing pattern.
+    /// </summary>
+    private readonly float[] disturbance = new float[CellCount];
+    private readonly float[] departureLat = new float[CellCount];
+    private readonly float[] departureLon = new float[CellCount];
 
     private readonly float[] scratchTemp = new float[CellCount];
     private readonly float[] scratchCloud = new float[CellCount];
     private readonly float[] scratchConvective = new float[CellCount];
     private readonly float[] scratchMoisture = new float[CellCount];
+    private readonly float[] scratchDisturbance = new float[CellCount];
+
+    /// <summary>Saturation threshold as a multiple of the planet's condensable supply (mean relative humidity stays below 1).</summary>
+    private const float SatHeadroom = 0.74f;
+    /// <summary>Disturbance decay time scale (days).</summary>
+    private const double DisturbanceTauDays = 0.8;
+    /// <summary>Disturbance blobs seeded per day at DynamicEnergy = 1.</summary>
+    private const float DisturbancesPerDay = 36f;
 
     private readonly List<string> formulas = new();
     private readonly Dictionary<string, int> slotByFormula = new();
@@ -98,6 +116,13 @@ namespace SolarWeb.Pneuma.Planetary
     public ReadOnlySpan<float> WindLon => windLon;
     public ReadOnlySpan<float> WindLat => windLat;
     public ReadOnlySpan<float> PrecipitationRate => precipitationRate;
+    public ReadOnlySpan<float> Disturbance => disturbance;
+    /// <summary>Latitude (rad) each cell's air came from during the last <see cref="Step"/> (RK2 departure point).</summary>
+    public ReadOnlySpan<float> DepartureLat => departureLat;
+    /// <summary>Longitude (rad) each cell's air came from during the last <see cref="Step"/>.</summary>
+    public ReadOnlySpan<float> DepartureLon => departureLon;
+    /// <summary>Length (s) of the last <see cref="Step"/>, matching <see cref="DepartureLat"/>/<see cref="DepartureLon"/>.</summary>
+    public double LastStepSeconds { get; private set; }
 
     /// <summary>Formulas of the gases the grid currently tracks, in slot order.</summary>
     public IReadOnlyList<string> TrackedFormulas => formulas;
@@ -182,6 +207,7 @@ namespace SolarWeb.Pneuma.Planetary
       Array.Clear(windLon);
       Array.Clear(windLat);
       Array.Clear(precipitationRate);
+      Array.Clear(disturbance);
       Array.Clear(gasAnomalies);
 
       if (idx.DynamicEnergy <= 0.05f) return;
@@ -230,9 +256,11 @@ namespace SolarWeb.Pneuma.Planetary
       in PlanetaryWeatherIndices idx,
       double dtSeconds,
       PlanetarySurfaceMask? surface = null,
-      double solarClockSeconds = 0.0)
+      double solarClockSeconds = 0.0,
+      ulong noiseSeed = 0)
     {
       if (planet == null || dtSeconds <= 0) return;
+      LastStepSeconds = 0;
 
       if (idx.DynamicEnergy <= 0.05f)
       {
@@ -244,6 +272,7 @@ namespace SolarWeb.Pneuma.Planetary
         Array.Clear(windLon);
         Array.Clear(windLat);
         Array.Clear(precipitationRate);
+        Array.Clear(disturbance);
         Array.Clear(gasAnomalies);
         return;
       }
@@ -251,6 +280,10 @@ namespace SolarWeb.Pneuma.Planetary
       float dt = (float)dtSeconds;
       double dtDays = dtSeconds / PlanetaryParams.SecondsPerDay;
       int gasCount = formulas.Count;
+      LastStepSeconds = dtSeconds;
+
+      // 0. Seed new convective clusters / baroclinic eddies into the advected disturbance field.
+      SeedDisturbances(idx, dtDays, surface, solarClockSeconds, noiseSeed);
 
       // 1. Compute 2D dynamic wind field (3-cell zonal + traveling Rossby waves + geostrophic/Ekman cyclone swirl + thermal wind).
       ComputeWindField(systems, idx, solarClockSeconds);
@@ -287,11 +320,19 @@ namespace SolarWeb.Pneuma.Planetary
           float srcLat = Math.Clamp(lat - vLatMid * dt, -PlanetaryWeatherSystem.HalfPi + 0.04f, PlanetaryWeatherSystem.HalfPi - 0.04f);
           float srcLon = PlanetaryWeatherSystem.WrapLongitude(lon - vLonMid * dt);
 
+          departureLat[ci] = srcLat;
+          departureLon[ci] = srcLon;
+
+          // Monotone bicubic for the weather fields: bilinear at Courant ~0.02 per step smears a cloud
+          // mass by ~2 cells a day, which erased features faster than the wind could carry them.
+          var cubic = CubicStencil.At(srcLat, srcLon);
+          scratchTemp[ci] = cubic.Apply(tempAnomalyC);
+          scratchCloud[ci] = cubic.Apply(cloudDensity);
+          scratchConvective[ci] = cubic.Apply(convectiveCloud);
+          scratchMoisture[ci] = cubic.Apply(moisture);
+          scratchDisturbance[ci] = cubic.Apply(disturbance);
+
           var w = Weights(srcLat, srcLon);
-          scratchTemp[ci] = w.Apply(tempAnomalyC, 0);
-          scratchCloud[ci] = w.Apply(cloudDensity, 0);
-          scratchConvective[ci] = w.Apply(convectiveCloud, 0);
-          scratchMoisture[ci] = w.Apply(moisture, 0);
           for (int k = 0; k < liveCount; k++)
           {
             int g = live[k];
@@ -304,6 +345,7 @@ namespace SolarWeb.Pneuma.Planetary
       float diffK = Math.Clamp((float)(0.10 * dtDays), 0f, 0.14f);
       float tempDecay = MathF.Exp((float)(-dtDays / 2.6));
       float gasDecay = MathF.Exp((float)(-dtDays / 3.2));
+      float disturbanceDecay = MathF.Exp((float)(-dtDays / DisturbanceTauDays));
 
       Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
@@ -330,6 +372,9 @@ namespace SolarWeb.Pneuma.Planetary
 
           float avgM = 0.25f * (scratchMoisture[cN] + scratchMoisture[cS] + scratchMoisture[cE] + scratchMoisture[cW]);
           moisture[ci] = Math.Clamp(scratchMoisture[ci] + diffK * (avgM - scratchMoisture[ci]), 0f, 1.5f);
+
+          float avgD = 0.25f * (scratchDisturbance[cN] + scratchDisturbance[cS] + scratchDisturbance[cE] + scratchDisturbance[cW]);
+          disturbance[ci] = Math.Clamp((scratchDisturbance[ci] + diffK * (avgD - scratchDisturbance[ci])) * disturbanceDecay, -1f, 1f);
 
           for (int k = 0; k < liveCount; k++)
           {
@@ -367,6 +412,7 @@ namespace SolarWeb.Pneuma.Planetary
         Array.Clear(windLat);
         Array.Clear(verticalVelocity);
         Array.Clear(precipitationRate);
+        Array.Clear(disturbance);
         return;
       }
 
@@ -386,7 +432,7 @@ namespace SolarWeb.Pneuma.Planetary
     private void ComputeWindField(IReadOnlyList<PlanetaryWeatherSystem>? systems, in PlanetaryWeatherIndices idx, double solarClockSeconds)
     {
       float energy = idx.DynamicEnergy;
-      float rossbyPhase = (float)(solarClockSeconds / PlanetaryParams.SecondsPerDay) * 0.55f;
+      float rossbyPhase = (float)(solarClockSeconds / PlanetaryParams.SecondsPerDay) * 1.35f; // wavenumber 3 drifts east ~0.45 rad/day, ~60% of the 45° westerly (synoptic waves lag the jet)
       float rossbyAmp = (0.14f / (float)PlanetaryParams.SecondsPerDay) * energy;
 
       // Pass 1: 3-cell background zonal circulation + traveling Rossby waves + baroclinic thermal wind.
@@ -411,7 +457,7 @@ namespace SolarWeb.Pneuma.Planetary
 
           float rossby = rossbyAmp * midLatWeight * (
             MathF.Sin(lon * 3f - rossbyPhase + lat * 1.5f)
-            + 0.45f * MathF.Sin(lon * 5f - rossbyPhase * 1.45f - lat * 2.0f));
+            + 0.45f * MathF.Sin(lon * 5f - rossbyPhase * 1.78f - lat * 2.0f));
 
           // Gentle baroclinic thermal wind from temperature gradient: sharpens frontal shear.
           int iEast = (iLon + 1) % LonCount;
@@ -563,7 +609,7 @@ namespace SolarWeb.Pneuma.Planetary
           float landFrac = surface != null ? Math.Clamp(1f - surface.Ocean[ci] - surface.Ice[ci], 0f, 1f) : 0.4f;
           float diurnal = (sun > 0.25f ? (sun - 0.25f) * (0.14f + 0.14f * landFrac) : -0.04f) * energy;
 
-          verticalVelocity[ci] = Math.Clamp(conv + oro + hadley + diurnal, -1f, 1f);
+          verticalVelocity[ci] = Math.Clamp(conv + oro + hadley + diurnal + disturbance[ci], -1f, 1f);
         }
       });
 
@@ -620,7 +666,12 @@ namespace SolarWeb.Pneuma.Planetary
       float cosSubLon = MathF.Cos(subLon);
       int h2o = FindGasIndex("H2O");
 
-      float evapK = 1f - MathF.Exp((float)(-dtDays / 0.65));
+      // Slow enough that the dry slot behind a rainout persists and is carried downstream.
+      float evapK = 1f - MathF.Exp((float)(-dtDays / 1.5));
+      // Saturation scales with what the planet can condense, so mean relative humidity sits below 1
+      // and cloud needs uplift, cooling or a moisture surplus (a fixed threshold saturated Ketha's
+      // ammonia deck everywhere).
+      float satBase = MathF.Max(0.10f, condensableBase) * SatHeadroom;
       float dryMixK = 1f - MathF.Exp((float)(-dtDays / 3.0));
       float condenseK = 1f - MathF.Exp((float)(-dtDays / 0.22));
       float breakupK = 1f - MathF.Exp((float)(-dtDays / 0.30));
@@ -632,6 +683,9 @@ namespace SolarWeb.Pneuma.Planetary
         float cosLat = CosLatTable[iLat];
         float sinLatTerm = sinLat * sinSubLat;
         float cosLatTerm = cosLat * cosSubLat;
+        // Climatological cooling: polar and winter-hemisphere air saturates earlier.
+        float dailySun = Math.Clamp(PlanetarySun.DailyMeanInsolation(LatRadTable[iLat], subLat), 0f, 1.1f);
+        float rowSat = satBase * (0.82f + 0.20f * dailySun);
 
         for (int iLon = 0; iLon < LonCount; iLon++)
         {
@@ -653,7 +707,7 @@ namespace SolarWeb.Pneuma.Planetary
           float waterSurfaceWet = surface != null
             ? Math.Clamp(0.74f + 0.30f * surface.Ocean[ci] - 0.42f * surface.Dry[ci] - 0.28f * surface.Ice[ci], 0.20f, 1.10f)
             : 0.95f;
-          float surfaceWet = waterSurfaceWet * waterDominance + 0.88f * (1f - waterDominance);
+          float surfaceWet = waterSurfaceWet * waterDominance + 0.97f * (1f - waterDominance);
           float h2oBoost = h2o >= 0 ? Math.Clamp(gasAnomalies[h2o * CellCount + ci] * 6f, -0.12f, 0.22f) : 0f;
           float warmth = Math.Clamp(1f + tAnom / 50f, 0.88f, 1.20f);
           float qEq = Math.Clamp(condensableBase * surfaceWet * (0.85f + 0.15f * sun) * (0.90f + 0.25f * speedNorm) * warmth + h2oBoost, 0f, 1.35f);
@@ -666,7 +720,7 @@ namespace SolarWeb.Pneuma.Planetary
 
           // 2. Clausius-Clapeyron saturation threshold modulated by adiabatic uplift/subsidence.
           // Cooler air and rising air (w > 0) lower qSat -> condensation; warmer air and subsiding air (w < 0) raise qSat -> breakup.
-          float qSat = Math.Clamp(0.42f * MathF.Exp(tAnom * 0.044f) - w * 0.26f, 0.12f, 1.25f);
+          float qSat = Math.Clamp(rowSat * (MathF.Exp(tAnom * 0.044f) - w * 0.42f), 0.05f, 1.40f);
 
           float cStrat = cloudDensity[ci];
           float cConv = convectiveCloud[ci];
@@ -901,6 +955,7 @@ namespace SolarWeb.Pneuma.Planetary
       CloudDensity = (float[])cloudDensity.Clone(),
       Moisture = (float[])moisture.Clone(),
       ConvectiveCloud = (float[])convectiveCloud.Clone(),
+      Disturbance = (float[])disturbance.Clone(),
       GasFormulas = formulas.ToArray(),
       GasAnomalies = (float[])gasAnomalies.Clone(),
     };
@@ -917,6 +972,10 @@ namespace SolarWeb.Pneuma.Planetary
         if (!TryInferDimensions(len, out srcLat, out srcLon)) return;
       }
       int srcCells = srcLat * srcLon;
+
+      Array.Clear(disturbance);
+      if (state.Disturbance is { Length: CellCount } && srcCells == CellCount)
+        Array.Copy(state.Disturbance, disturbance, CellCount);
 
       if (srcLat == LatCount && srcLon == LonCount)
       {
@@ -1097,6 +1156,140 @@ namespace SolarWeb.Pneuma.Planetary
       return new BilinearWeights(
         CellIndex(lat0, lon0), CellIndex(lat0, lon1), CellIndex(lat1, lon0), CellIndex(lat1, lon1),
         (1f - tLat) * (1f - tLon), (1f - tLat) * tLon, tLat * (1f - tLon), tLat * tLon);
+    }
+
+    /// <summary>
+    /// Seeds new disturbances (Gaussian uplift or subsidence blobs) at random sites. Sites with a strong
+    /// temperature contrast (baroclinic eddies) or sunlit land (afternoon convection) are favoured.
+    /// Deterministic in <paramref name="seed"/>; 0 seeds nothing.
+    /// </summary>
+    private void SeedDisturbances(in PlanetaryWeatherIndices idx, double dtDays, PlanetarySurfaceMask? surface, double solarClockSeconds, ulong seed)
+    {
+      if (seed == 0) return;
+      float energy = MathF.Min(1.4f, idx.DynamicEnergy);
+      double expected = DisturbancesPerDay * energy * dtDays;
+      ulong k = 0;
+      int count = (int)Math.Floor(expected);
+      if (Hash01(seed, k++) < expected - count) count++;
+      if (count == 0) return;
+
+      var (subLat, subLon) = PlanetarySun.SubSolarPoint(solarClockSeconds, 0.41f, 60.0);
+      float sinMaxLat = MathF.Sin(70f * MathF.PI / 180f);
+      for (int n = 0; n < count; n++)
+      {
+        // Area-uniform site within ±70°.
+        float lat = MathF.Asin((2f * Hash01(seed, k++) - 1f) * sinMaxLat);
+        float lon = -MathF.PI + PlanetaryWeatherSystem.TwoPi * Hash01(seed, k++);
+        float accept = Hash01(seed, k++);
+        float signRoll = Hash01(seed, k++);
+        float ampRoll = Hash01(seed, k++);
+        float radiusRoll = Hash01(seed, k++);
+
+        int c = PlanetarySurfaceMask.CellAt(lat, lon);
+        float contrast = Math.Clamp(TemperatureContrastAt(lat, lon) / 4f, 0f, 1f);
+        float land = surface != null ? Math.Clamp(1f - surface.Ocean[c] - surface.Ice[c], 0f, 1f) : 0.4f;
+        float sun = PlanetarySun.Insolation(lat, lon, subLat, subLon);
+        float weight = 0.40f + 0.35f * contrast + 0.25f * sun * (0.5f + land);
+        if (accept > weight) continue;
+
+        float sign = signRoll < 0.72f ? 1f : -1f;
+        float amp = sign * (0.30f + 0.45f * ampRoll);
+        int radius = 2 + (int)(radiusRoll * 3f); // 2..4 cells (7.5°..15°)
+        StampBlob(disturbance, lat, lon, radius, amp, -1f, 1f);
+      }
+    }
+
+    /// <summary>Adds a smooth Gaussian blob (cell radius, widened in longitude toward the poles) to a field.</summary>
+    private static void StampBlob(float[] field, float latRad, float lonRad, int radius, float amount, float min, float max)
+    {
+      int c = PlanetarySurfaceMask.CellAt(latRad, lonRad);
+      int cLat = c / LonCount, cLon = c % LonCount;
+      float lonStretch = 1f / MathF.Max(0.3f, CosLatTable[cLat]);
+      int lonRadius = (int)MathF.Ceiling(radius * lonStretch);
+      float inv2Sigma2 = 2.2f / (radius * radius);
+      for (int dLat = -radius; dLat <= radius; dLat++)
+      {
+        int iLat = cLat + dLat;
+        if (iLat < 0 || iLat >= LatCount) continue;
+        for (int dLon = -lonRadius; dLon <= lonRadius; dLon++)
+        {
+          float dl = dLon / lonStretch;
+          float r2 = dLat * dLat + dl * dl;
+          if (r2 > radius * radius) continue;
+          int ci = CellIndex(iLat, ((cLon + dLon) % LonCount + LonCount) % LonCount);
+          field[ci] = Math.Clamp(field[ci] + amount * MathF.Exp(-r2 * inv2Sigma2), min, max);
+        }
+      }
+    }
+
+    /// <summary>SplitMix64 hash of (seed, k) to [0, 1).</summary>
+    private static float Hash01(ulong seed, ulong k)
+    {
+      ulong z = seed + (k + 1) * 0x9E3779B97F4A7C15UL;
+      z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+      z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+      z ^= z >> 31;
+      return (z >> 40) * (1f / (1UL << 24));
+    }
+
+    /// <summary>
+    /// 4×4 Catmull-Rom stencil at a sphere point, clamped to the range of the 4 nearest nodes so it
+    /// never overshoots (stays positive and within bounds) while keeping far sharper features than bilinear.
+    /// </summary>
+    private readonly struct CubicStencil
+    {
+      private readonly int r0, r1, r2, r3;     // row offsets (iLat * LonCount)
+      private readonly int l0, l1, l2, l3;     // longitude indices
+      private readonly float a0, a1, a2, a3;   // latitude weights
+      private readonly float b0, b1, b2, b3;   // longitude weights
+
+      private CubicStencil(int lat0, float tLat, int lon0, float tLon)
+      {
+        r0 = Math.Max(0, lat0 - 1) * LonCount;
+        r1 = lat0 * LonCount;
+        r2 = Math.Min(LatCount - 1, lat0 + 1) * LonCount;
+        r3 = Math.Min(LatCount - 1, lat0 + 2) * LonCount;
+        l0 = (lon0 - 1 + LonCount) % LonCount;
+        l1 = lon0;
+        l2 = (lon0 + 1) % LonCount;
+        l3 = (lon0 + 2) % LonCount;
+        (a0, a1, a2, a3) = CatmullRom(tLat);
+        (b0, b1, b2, b3) = CatmullRom(tLon);
+      }
+
+      public static CubicStencil At(float latRad, float lonRad)
+      {
+        float fLat = ((Math.Clamp(latRad, -PlanetaryWeatherSystem.HalfPi, PlanetaryWeatherSystem.HalfPi) + PlanetaryWeatherSystem.HalfPi) / MathF.PI) * LatCount - 0.5f;
+        float wrappedLon = PlanetaryWeatherSystem.WrapLongitude(lonRad);
+        float fLon = ((wrappedLon + MathF.PI) / PlanetaryWeatherSystem.TwoPi) * LonCount - 0.5f;
+        int lat0 = Math.Clamp((int)MathF.Floor(fLat), 0, LatCount - 1);
+        float tLat = Math.Clamp(fLat - lat0, 0f, 1f);
+        int lon0 = ((int)MathF.Floor(fLon) % LonCount + LonCount) % LonCount;
+        float tLon = fLon - MathF.Floor(fLon);
+        return new CubicStencil(lat0, tLat, lon0, tLon);
+      }
+
+      private static (float, float, float, float) CatmullRom(float t)
+      {
+        float t2 = t * t, t3 = t2 * t;
+        return (
+          0.5f * (-t3 + 2f * t2 - t),
+          0.5f * (3f * t3 - 5f * t2 + 2f),
+          0.5f * (-3f * t3 + 4f * t2 + t),
+          0.5f * (t3 - t2));
+      }
+
+      private float Row(float[] f, int r) =>
+        b0 * f[r + l0] + b1 * f[r + l1] + b2 * f[r + l2] + b3 * f[r + l3];
+
+      public float Apply(float[] f)
+      {
+        float v = a0 * Row(f, r0) + a1 * Row(f, r1) + a2 * Row(f, r2) + a3 * Row(f, r3);
+        float p = f[r1 + l1], q = f[r1 + l2], s = f[r2 + l1], u = f[r2 + l2];
+        float lo = MathF.Min(MathF.Min(p, q), MathF.Min(s, u));
+        float hi = MathF.Max(MathF.Max(p, q), MathF.Max(s, u));
+        return Math.Clamp(v, lo, hi);
+      }
     }
 
     private readonly struct BilinearWeights

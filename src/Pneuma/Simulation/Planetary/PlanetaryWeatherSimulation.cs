@@ -92,6 +92,8 @@ namespace SolarWeb.Pneuma.Planetary
   public sealed class PlanetaryWeatherState
   {
     public ulong RngState;
+    /// <summary>Base seed of the grid's disturbance noise (0 in older saves: keep the constructor's).</summary>
+    public ulong NoiseSeed;
     public int NextSystemId;
     public List<PlanetaryWeatherSystem> Systems = new();
     public PlanetaryAtmosphereGridState? GridState;
@@ -110,10 +112,14 @@ namespace SolarWeb.Pneuma.Planetary
     private readonly List<PlanetaryWeatherSystem> systems = new();
     private readonly List<(string formula, float delta)> gridGasScratch = new();
     private ulong rngState;
+    private ulong noiseBaseSeed;
     private int nextSystemId = 1;
 
     public PlanetaryWeatherParams Params { get; set; } = new();
     public PlanetaryAtmosphereGrid Grid { get; } = new();
+
+    /// <summary>Wind-advected texture reference map for renderers (visual only, not saved).</summary>
+    public PlanetaryCloudFlowMap CloudFlow { get; } = new();
 
     /// <summary>What weather has deposited on the ground (sulfate, chloride, tholin, surface water), per grid cell.</summary>
     public PlanetarySurfaceDeposits Deposits { get; } = new();
@@ -182,6 +188,7 @@ namespace SolarWeb.Pneuma.Planetary
     public PlanetaryWeatherSimulation(ulong seed = 0x5EED_CAFE_1234_5678UL, PlanetaryWeatherParams? parameters = null)
     {
       rngState = seed == 0 ? 0x9E3779B97F4A7C15UL : seed;
+      noiseBaseSeed = rngState ^ 0xD15C_0B0B_5EED_7A1EUL;
       if (parameters != null) Params = parameters;
     }
 
@@ -197,6 +204,7 @@ namespace SolarWeb.Pneuma.Planetary
         if (sys != null) systems.Add(sys);
       }
       Grid.SeedFromChemistry(CurrentIndices, systems, Surface, SolarClockSeconds);
+      CloudFlow.Reset();
     }
 
     /// <summary>Refreshes chemistry indices and sky tint without advancing time.</summary>
@@ -249,7 +257,8 @@ namespace SolarWeb.Pneuma.Planetary
       ApplyAtmosphericFeedback(planet, dtSeconds);
 
       // 3. Step the global wind, vertical motion, moisture, temperature, cloud, and gas advection grid.
-      Grid.Step(planet, systems, idx, dtSeconds, Surface, SolarClockSeconds);
+      Grid.Step(planet, systems, idx, dtSeconds, Surface, SolarClockSeconds, GridNoiseSeed());
+      CloudFlow.Advance(Grid);
 
       // 4. Spawn new systems when below target count.
       int target = TargetSystemCount(idx);
@@ -521,6 +530,7 @@ namespace SolarWeb.Pneuma.Planetary
     public PlanetaryWeatherState ExportState() => new()
     {
       RngState = rngState,
+      NoiseSeed = noiseBaseSeed,
       SolarClockSeconds = SolarClockSeconds,
       NextSystemId = nextSystemId,
       Systems = systems.Select(s => s.Clone()).ToList(),
@@ -532,6 +542,7 @@ namespace SolarWeb.Pneuma.Planetary
     {
       if (state == null) return;
       rngState = state.RngState == 0 ? 0x9E3779B97F4A7C15UL : state.RngState;
+      if (state.NoiseSeed != 0) noiseBaseSeed = state.NoiseSeed;
       nextSystemId = Math.Max(1, state.NextSystemId);
       SolarClockSeconds = state.SolarClockSeconds;
       systems.Clear();
@@ -543,6 +554,7 @@ namespace SolarWeb.Pneuma.Planetary
       if (state.GridState != null)
         Grid.Restore(state.GridState);
       Deposits.Restore(state.Deposits);
+      CloudFlow.Reset();
     }
 
     // ── Internal helpers ────────────────────────────────────────────────────────
@@ -781,6 +793,21 @@ namespace SolarWeb.Pneuma.Planetary
     {
       dict.TryGetValue(formula, out float prev);
       dict[formula] = prev + delta;
+    }
+
+    /// <summary>
+    /// Non-zero per-step seed for the grid's counter-based noise, from the construction seed and the
+    /// solar clock (ms). Deterministic and stable across save/load (hosts drive the clock from game
+    /// time and rebuild with the same seed) without drawing on <see cref="rngState"/>, so system
+    /// spawning follows the same random sequence as before the grid noise existed.
+    /// </summary>
+    private ulong GridNoiseSeed()
+    {
+      ulong z = noiseBaseSeed + (ulong)(long)Math.Round(SolarClockSeconds * 1000.0) * 0x9E3779B97F4A7C15UL;
+      z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+      z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+      z ^= z >> 31;
+      return z == 0 ? 1UL : z;
     }
 
     private float NextFloat()
