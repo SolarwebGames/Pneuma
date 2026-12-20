@@ -98,10 +98,12 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       float pressureKpa = PressureKpa[simIdx];
       float tempK = TemperatureK[simIdx];
 
-      // Heat capacity of the region's gas node, which is where latent heat lands. Shared helper so
-      // the constant-volume gas capacity stays defined in one place.
-      float capacity = ThermalMath.GetRegionThermalCapacity(
-          (float)totalUMol, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK, condensedCapacity: CondensedJK(simIdx));
+      // Base heat capacity of the region's gas node, which is where latent heat lands. Shared helper so
+      // the constant-volume gas capacity stays defined in one place. Energy is stored as this times
+      // AtmosphereCalc.SpecificEnergyK(T), so the latent balance below runs on that curve; the slope
+      // at the current temperature only paces the step.
+      float capacity = ThermalMath.GetRegionBaseThermalCapacity(
+          (float)totalUMol, RegionVolumes[simIdx], MixtureMolarCp[simIdx], condensedCapacity: CondensedJK(simIdx));
 
       if (capacity <= 0) return;
 
@@ -225,7 +227,7 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
 
         float pActual = (float)gasUMol * invTotal * pressureKpa;
         float dP = pActual - pSatKpa;
-        float dTPerUMol = latent * 1e-6f / capacity;
+        float dTPerUMol = latent * 1e-6f / (capacity * AtmosphereCalc.GetTemperatureCapacityFactor(tempK));
 
         // How far this step may go: the transfer that leaves the region exactly saturated once
         // its own latent heat has moved the temperature. Condensing x umol lowers the partial
@@ -268,13 +270,14 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
           if (overSolid) SolidUMoles[dataIdx] = solidMol + transfer;
           else LiquidUMoles[dataIdx] = liquidMol + transfer;
 
-          // Exothermic. Exact form of the balance C*T + n_vapor*L_ref = const, with the vapor's
-          // capacity becoming the liquid's: see LatentReferenceK.
+          // Exothermic. Exact form of the balance C*U(T) + n_vapor*L_ref = const, with the vapor's
+          // capacity becoming the liquid's (see LatentReferenceK) and U the integrated capacity curve.
           double dn = transfer * 1e-6;
           double after = capacity - dC * dn;
           if (after > 1e-6)
           {
-            tempK = (float)((capacity * (double)tempK + dn * latentRef) / after);
+            double u = (capacity * (double)AtmosphereCalc.SpecificEnergyK(tempK) + dn * latentRef) / after;
+            tempK = AtmosphereCalc.TemperatureFromSpecificEnergyK((float)u);
             capacity = (float)after;
           }
         }
@@ -296,7 +299,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
           double after = capacity + dC * dn;
           if (after > 1e-6)
           {
-            tempK = (float)((capacity * (double)tempK - dn * latentRef) / after);
+            double u = (capacity * (double)AtmosphereCalc.SpecificEnergyK(tempK) - dn * latentRef) / after;
+            tempK = AtmosphereCalc.TemperatureFromSpecificEnergyK((float)u);
             capacity = (float)after;
           }
         }

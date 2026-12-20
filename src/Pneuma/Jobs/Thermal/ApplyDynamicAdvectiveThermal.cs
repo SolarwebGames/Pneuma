@@ -13,9 +13,13 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
   /// a static region already touched by ApplyRegionAdvectiveThermal, so this must
   /// run after that job completes.
   ///
-  /// Uses <see cref="TemperatureKSnapshot"/> (PreviousTemperatureK) for all
-  /// temperature reads so every face sees the same pre-tick state regardless of
-  /// the order faces are processed.
+  /// Prices every stream at the LIVE temperature, as left by everything earlier in the tick (the
+  /// static advective job, convection, films). Pass 1 only reads temperatures and pass 2 writes each
+  /// region once, after reading it, so face order still cannot matter. Pricing at the pre-tick
+  /// snapshot instead double-booked gas that convection had already cooled: a heater cell flashed to
+  /// ~15 000 K shed its heat to the room through its faces, then also vented gas booked at 15 000 K,
+  /// and the re-pricing term asked the cell for energy it no longer had (~50% created in that tick).
+  /// <see cref="TemperatureKSnapshot"/> is kept for callers but no longer read.
   ///
   /// Runs in two passes so that each region's heat, flow work included, is applied once against its
   /// NET flow, matching <see cref="ApplyRegionAdvectiveThermal"/>. Charging flow work
@@ -136,7 +140,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           {
             float pDest = PressureKpa[dest];
             float pSrc  = (src != SentinelRegionIndex) ? PressureKpa[src] : pDest;
-            float tSrc  = (src != SentinelRegionIndex) ? TemperatureKSnapshot[src] : TemperatureKSnapshot[dest];
+            float tSrc  = (src != SentinelRegionIndex) ? TemperatureK[src] : TemperatureK[dest];
 
             float pumpWorkJ = ThermalMath.CalculatePumpWorkJ(
                 pDest, pSrc, tSrc, inflowUMoles, pumpRate, TimeStep, FaceMaxPumpPressureKpa[fIdx]);
@@ -164,7 +168,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         // Cold gas arriving chills as warm gas warms: signed, as the static job.
         float advJoules = ThermalMath.CalculateAdvectiveJoules(
-            math.abs(totalHeatCapFlux), math.abs(totalUMolFlux), TemperatureKSnapshot[sending], TemperatureKSnapshot[receiving]);
+            math.abs(totalHeatCapFlux), math.abs(totalUMolFlux), TemperatureK[sending], TemperatureK[receiving]);
         if (advJoules != 0f)
         {
           PendingJoules[receiving] += advJoules;
@@ -189,7 +193,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         if (pricedByStatic) nBase = math.max(0f, nBase + AdvectedNetUMoles[reg]);
 
         float netInflow = ArrivingUMoles[reg] - DepartingUMoles[reg];
-        float tSelf = TemperatureKSnapshot[reg];
+        // Live, as pass 1 read it: pass 2 writes each region once, after this read.
+        float tSelf = TemperatureK[reg];
         float joules = PendingJoules[reg]
                      + ThermalMath.CalculateFlowWorkJoules(netInflow, nBase, tSelf, MixtureMolarCp[reg]);
 

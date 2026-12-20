@@ -72,8 +72,8 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
       float tempK = TemperatureK[simIdx];
       bool haveFusion = EnthalpyOfFusion.IsCreated && TotalUMoles.IsCreated && RegionVolumes.IsCreated && MixtureMolarCp.IsCreated;
       float capacity = haveFusion
-        ? SolarWeb.Pneuma.MathA.ThermalMath.GetRegionThermalCapacity(
-            (float)math.max(0L, TotalUMoles[simIdx]), RegionVolumes[simIdx], MixtureMolarCp[simIdx], tempK,
+        ? SolarWeb.Pneuma.MathA.ThermalMath.GetRegionBaseThermalCapacity(
+            (float)math.max(0L, TotalUMoles[simIdx]), RegionVolumes[simIdx], MixtureMolarCp[simIdx],
             condensedCapacity: CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[simIdx] : 0f)
         : 0f;
       bool haveSolutes = !SkipSoluteScan && Solubility.IsCreated && MolarMass.IsCreated;
@@ -138,27 +138,30 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
           if (capacity <= 0f) continue; // nothing to pay the latent heat with
           // Moles whose latent heat the region's sensible heat past the melting point covers, and
           // the per-step temperature cap, both as micromoles.
-          float perUMol = lf * 1e-6f / capacity; // K per micromole changing phase
+          // capacity is the base capacity: heat moves along the integrated curve
+          // (AtmosphereCalc.SpecificEnergyK), and only the per-step cap uses its slope here.
+          float joulesPerUMol = lf * 1e-6f;
+          float perUMol = joulesPerUMol / (capacity * SolarWeb.Pneuma.MathA.AtmosphereCalc.GetTemperatureCapacityFactor(tempK)); // K per micromole, locally
           double cap = MaxFusionDeltaTPerTick / perUMol;
           if (tempK > mp && solidUMol > 0)
           {
-            double byHeat = (tempK - mp) / perUMol;
+            double byHeat = SolarWeb.Pneuma.MathA.ThermalMath.EnergyBetween(capacity, mp, tempK) / joulesPerUMol;
             long n = (long)math.min(math.min((double)solidUMol, solidUMol * (double)math.saturate(MeltingRate * TimeStep) + 1.0),
                                     math.min(byHeat, cap));
             if (n <= 0) continue;
             LiquidUMoles[dataIdx] = liquidUMol + n;
             SolidUMoles[dataIdx] = solidUMol - n;
-            tempK -= n * perUMol;
+            tempK = SolarWeb.Pneuma.MathA.ThermalMath.AddEnergy(tempK, capacity, -n * joulesPerUMol);
           }
           else if (tempK < mp && liquidUMol > 0)
           {
-            double byHeat = (mp - tempK) / perUMol;
+            double byHeat = SolarWeb.Pneuma.MathA.ThermalMath.EnergyBetween(capacity, tempK, mp) / joulesPerUMol;
             long n = (long)math.min(math.min((double)liquidUMol, liquidUMol * (double)math.saturate(FreezingRate * TimeStep) + 1.0),
                                     math.min(byHeat, cap));
             if (n <= 0) continue;
             LiquidUMoles[dataIdx] = liquidUMol - n;
             SolidUMoles[dataIdx] = solidUMol + n;
-            tempK += n * perUMol;
+            tempK = SolarWeb.Pneuma.MathA.ThermalMath.AddEnergy(tempK, capacity, n * joulesPerUMol);
           }
           continue;
         }

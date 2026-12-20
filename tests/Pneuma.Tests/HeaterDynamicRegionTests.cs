@@ -195,6 +195,40 @@ namespace SolarWeb.Pneuma.Tests
           $"Nor may the heat vanish (gained {gained / 1e6:F2} MJ of {injected / 1e6:F2} MJ)");
     }
 
+    /// <summary>
+    /// A cell flashed to ~15 000 K both convects into the room and vents half its gas in the same
+    /// tick. Convection runs first and cools all of it; the vented gas must then leave at that cooled
+    /// temperature. Priced at the pre-tick snapshot it carried its heat out a second time, and the
+    /// room gained ~1.5x the energy the cell held.
+    /// </summary>
+    [Test]
+    public void FlashedCell_ThatConvectsAndVents_ConservesEnergy()
+    {
+      const int hotCell = 12;
+      using var manager = CreateSingleRoomSim(width: 5, height: 5, lowVolCellIdx: hotCell, out var grid);
+      for (int c = 0; c < 25; c++) grid.WorldPhysicsBuffer.CellVolumes[c] = c == hotCell ? 0.01f : 2.5f;
+      manager.Tick(GameTickSeconds, elapsedTicks: 4); // derived physics (mixture Cp) everywhere
+      manager.EnqueueSplit(hotCell);
+      manager.RegionGraphMutator.ProcessQueue();
+      int h = grid.GridLookups.WorldToRegionIndex[hotCell];
+      Assert.GreaterOrEqual(h, grid.DynamicRegionPoolStart, "Precondition: the cell split off");
+
+      var p = grid.RegionPhysicsBuffer;
+      float baseCap = ThermalMath.GetRegionBaseThermalCapacity(grid.RegionGasComposition.TotalUMoles[h],
+          p.RegionVolumes[h], p.MixtureMolarCp[h], p.CondensedHeatCapacity[h]);
+      p.TemperatureK[h] = ThermalMath.AddEnergy(p.TemperatureK[h], baseCap, 1.088e6f);
+      grid.RecalculateRegionPressure(h);
+      Assert.Greater(p.TemperatureK[h], 10_000f, "Precondition: the cell flashed");
+
+      double before = LiveEnergyIntegrated(grid);
+      for (int i = 0; i < 3; i++)
+        manager.Tick(GameTickSeconds, elapsedTicks: 4);
+      double drift = LiveEnergyIntegrated(grid) - before;
+
+      Assert.Less(System.Math.Abs(drift), 0.02 * 1.088e6,
+          $"Energy drifted {drift / 1e3:F1} kJ against the 1088 kJ the cell was given");
+    }
+
     /// <summary><see cref="LiveEnergy"/> along the integrated capacity curve (AtmosphereCalc.SpecificEnergyK).</summary>
     private static double LiveEnergyIntegrated(AtmosphereGrid grid)
     {
