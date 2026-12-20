@@ -180,7 +180,14 @@ namespace SolarWeb.Pneuma.Gas
     public float Gamma;               // Cp/Cv (adiabatic index)
     public float MeanElectronegativity;
     public float OxidizingPotency;    // Strength as an oxidizer (O2 = 1.0 baseline)
-    public float EnthalpyOfCombustion_Jmol; // Energy released per mole of fuel burned [J/mol]
+    public float EnthalpyOfCombustion_Jmol; // Energy released per mole of fuel burned in O2 [J/mol]
+
+    /// <summary>
+    /// Standard enthalpy of formation of the gas-phase molecule at 298 K [J/mol] (NIST), declared in XML.
+    /// A pure element (N2, O2) is 0 by definition; a compound left at 0 counts as unknown. Combustion
+    /// derives its products and heat from these (Hess's law), for any oxidizer.
+    /// </summary>
+    public float EnthalpyOfFormation_Jmol;
 
     public float DiffusionConstant;   // Pre-factor for Fuller-Schettler-Giddings binary diffusion; apply T^1.75 / P at runtime
 

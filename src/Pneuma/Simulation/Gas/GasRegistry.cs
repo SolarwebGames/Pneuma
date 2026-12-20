@@ -285,6 +285,8 @@ namespace SolarWeb.Pneuma.Gas
           }
         }
       }
+
+      CombustionChemistry.Build(this, atomicRegistry);
     }
 
     public GasDefinition GetGasFromFormula(string formula)
@@ -328,6 +330,7 @@ namespace SolarWeb.Pneuma.Gas
       GasData.InGameColor.SafeDispose();
       GasData.ElementOxideGasId.SafeDispose();
       GasData.ElementOxideStoichiometry.SafeDispose();
+      CombustionChemistry.Dispose(ref GasData);
       GasData.MolarHeatCapacityCp.SafeDispose();
       GasData.MolarHeatCapacityCv.SafeDispose();
       GasData.CondensedMolarHeatCapacity.SafeDispose();

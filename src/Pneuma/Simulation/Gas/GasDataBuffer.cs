@@ -31,6 +31,28 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<int> CompositionOffsets; // Where each gas starts in the indices array
     [ReadOnly] public NativeArray<int> ElementOxideGasId;   // [ElementIndex] -> Product GasId
     [ReadOnly] public NativeArray<float> ElementOxideStoichiometry; // [ElementIndex] -> Number of atoms of this element in one molecule of the oxide
+
+    // Combustion chemistry (built by CombustionChemistry from atoms and formation enthalpies).
+    /// <summary>Distinct oxidizing elements (O, F, Cl...): the recipe tables' second dimension.</summary>
+    public int OxidizerSlotCount;
+    /// <summary>[GasId] -> slot of the element it oxidizes with, or -1 when the gas is no oxidizer.</summary>
+    [ReadOnly] public NativeArray<int> OxidizerSlot;
+    /// <summary>[GasId] -> electrons one mole accepts (O2 4, O3 6, N2O 2, F2 2, Cl2 2).</summary>
+    [ReadOnly] public NativeArray<float> OxidizerElectronsPerMole;
+    /// <summary>[GasId] -> gas its non-oxidizing atoms leave as (N2O -> N2), or -1.</summary>
+    [ReadOnly] public NativeArray<int> OxidizerLeftoverGas;
+    [ReadOnly] public NativeArray<float> OxidizerLeftoverMoles;
+    /// <summary>[GasId] -> heat freed per mole consumed beyond its element's standard state (O3, N2O) [J/mol].</summary>
+    [ReadOnly] public NativeArray<float> OxidizerHeat_Jmol;
+    /// <summary>[fuel * OxidizerSlotCount + slot] -> electrons per mole of fuel; 0 = does not burn there.</summary>
+    [ReadOnly] public NativeArray<float> BurnRecipeElectrons;
+    /// <summary>[fuel * OxidizerSlotCount + slot] -> heat per mole of fuel, oxidizer at standard state [J/mol].</summary>
+    [ReadOnly] public NativeArray<float> BurnRecipeHeat_Jmol;
+    /// <summary>[fuel * OxidizerSlotCount + slot] -> start of its products (length recipes + 1).</summary>
+    [ReadOnly] public NativeArray<int> BurnRecipeProductOffsets;
+    [ReadOnly] public NativeArray<int> BurnRecipeProductGas;
+    /// <summary>Moles of each product per mole of fuel.</summary>
+    [ReadOnly] public NativeArray<float> BurnRecipeProductMoles;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityCp;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityCv;
     /// <summary>Molar heat capacity of the species as liquid or solid. See ThermalMath.CondensedMolarHeatCapacity.</summary>

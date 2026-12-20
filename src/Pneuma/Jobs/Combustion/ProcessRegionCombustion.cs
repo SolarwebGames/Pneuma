@@ -4,10 +4,16 @@ using Unity.Jobs;
 using Unity.Mathematics;
 
 using SolarWeb.Pneuma.MathA;
-using SolarWeb.Pneuma.Logging;
 
 namespace SolarWeb.Pneuma.Jobs.Combustion
 {
+	/// <summary>
+	/// Burns the fuel in every burning region with whatever oxidizers it holds, by the recipes
+	/// CombustionChemistry derived: each oxidizer takes a share of each fuel's burn in proportion to
+	/// the electrons it can accept, the fuel's atoms go to that oxidizer's products, and the heat is
+	/// Hess's law (plus what an unstable oxidizer such as O3 or N2O frees as it gives up its atoms).
+	/// Atoms are conserved: oxidizer atoms end in the products, its other atoms leave as their element.
+	/// </summary>
 	[BurstCompile(OptimizeFor = OptimizeFor.Performance)]
 	public struct ProcessRegionCombustion : IJobParallelForDefer
 	{
@@ -26,13 +32,24 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 		[ReadOnly] public NativeArray<float> AutoIgnitionTemperature;
 		[ReadOnly] public NativeArray<float> OxidizingPotency;
 		[ReadOnly] public NativeArray<float> LowerExplosiveLimit;
-		[ReadOnly] public NativeArray<float> UpperExplosiveLimit;
-		[ReadOnly] public NativeArray<float> EnthalpyOfCombustion_Jmol;
 
-		[ReadOnly] public NativeArray<int> AtomicCompositionIndices;
-		[ReadOnly] public NativeArray<int> CompositionOffsets;
-		[ReadOnly] public NativeArray<int> ElementOxideGasId;
-		[ReadOnly] public NativeArray<float> ElementOxideStoichiometry;
+		public int OxidizerSlotCount;
+		[ReadOnly] public NativeArray<int> OxidizerSlot;
+		[ReadOnly] public NativeArray<float> OxidizerElectronsPerMole;
+		[ReadOnly] public NativeArray<int> OxidizerLeftoverGas;
+		[ReadOnly] public NativeArray<float> OxidizerLeftoverMoles;
+		[ReadOnly] public NativeArray<float> OxidizerHeat_Jmol;
+		[ReadOnly] public NativeArray<float> BurnRecipeElectrons;
+		[ReadOnly] public NativeArray<float> BurnRecipeHeat_Jmol;
+		[ReadOnly] public NativeArray<int> BurnRecipeProductOffsets;
+		[ReadOnly] public NativeArray<int> BurnRecipeProductGas;
+		[ReadOnly] public NativeArray<float> BurnRecipeProductMoles;
+
+		/// <summary>A burning region's fire goes out once each fuel is below this share of its LEL.</summary>
+		public const float BurnoutFractionOfLel = 0.05f;
+
+		/// <summary>Share of each fuel a burning region burns per second.</summary>
+		public const float BurnFractionPerSecond = 0.10f;
 
 		[ReadOnly] public NativeArray<float> MixtureMolarCp;
 		/// <summary>Per region, heat capacity (J/K) of held liquid and solid, at the gas node's temperature.</summary>
@@ -58,101 +75,80 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 			if (PressureKpa[rIdx] < MinCombustionPressureKpa) return;
 
 			long totalUMol = TotalUMoles[rIdx];
-
 			double invTotal = 1.0 / (double)effectiveUMol;
+			int k = OxidizerSlotCount;
 
-			double totalOxidizerPotentialUMol = 0;
-			for (int g = 0; g < GasCount; g++)
-			{
-				float potency = OxidizingPotency[g];
-				if (potency > 0)
-				{
-					totalOxidizerPotentialUMol += (double)uMoles[g * RegionStride + rIdx] * (double)potency;
-				}
-			}
-
-			if (totalOxidizerPotentialUMol <= 100) return;
+			double totalElectrons = 0;
+			for (int o = 0; o < GasCount; o++)
+				if (OxidizerSlot[o] >= 0)
+					totalElectrons += (double)uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o];
+			if (totalElectrons <= 100) return;
 
 			double totalHeatGenerated_J = 0;
-			double totalPotentialConsumed_uMol = 0;
 			double totalFuelBurned_uMol = 0;
 
-			for (int g = 0; g < GasCount; g++)
+			for (int f = 0; f < GasCount; f++)
 			{
-				float ait = AutoIgnitionTemperature[g];
-				if (ait <= 0f || OxidizingPotency[g] > 0.5f) continue;
+				if (AutoIgnitionTemperature[f] <= 0f || OxidizingPotency[f] > 0.5f) continue;
 
-				long fuelUMol = uMoles[g * RegionStride + rIdx];
+				long fuelUMol = uMoles[f * RegionStride + rIdx];
 				if (fuelUMol <= 0) continue;
 
+				// The flammability limits decide whether a mixture can ignite (DetectIgnition), not
+				// whether a burning one goes out. A flame front eats the unburned charge at its original
+				// strength; this well-stirred region only looks leaner because its own products dilute
+				// the average. Checking the LEL here put a closed-vessel 7.2% CH4 burn out at 5%, a third
+				// burned. So a burning region burns every fuel down to a trace (fuels below their own LEL
+				// too, which a flame carries along), limited only by oxidizer.
 				double fuelPercentage = ((double)fuelUMol * invTotal) * 100.0;
+				if (fuelPercentage < (double)LowerExplosiveLimit[f] * BurnoutFractionOfLel) continue;
 
-				if (fuelPercentage >= (double)LowerExplosiveLimit[g] && fuelPercentage <= (double)UpperExplosiveLimit[g])
+				// Electrons on offer from the oxidizers this fuel can burn in.
+				double available = 0;
+				for (int o = 0; o < GasCount; o++)
 				{
-					double maxBurn_uMol = (double)fuelUMol * 0.10 * (double)TimeStep;
-
-					int start = CompositionOffsets[g];
-					int end = CompositionOffsets[g + 1];
-					int oxidizableAtoms = 0;
-					for (int i = start; i < end; i++)
-					{
-						int atomIdx = AtomicCompositionIndices[i];
-						if (atomIdx >= 0 && atomIdx < ElementOxideGasId.Length && ElementOxideGasId[atomIdx] != -1)
-						{
-							oxidizableAtoms++;
-						}
-					}
-
-					double neededPotential_uMol = maxBurn_uMol * math.max(1, oxidizableAtoms);
-					double actualBurn_uMol = maxBurn_uMol;
-
-					if (neededPotential_uMol > (totalOxidizerPotentialUMol - totalPotentialConsumed_uMol))
-					{
-						actualBurn_uMol = (totalOxidizerPotentialUMol - totalPotentialConsumed_uMol) / math.max(1, oxidizableAtoms);
-					}
-
-					if (actualBurn_uMol > 1.0)
-					{
-						uMoles[g * RegionStride + rIdx] -= (long)actualBurn_uMol;
-						totalPotentialConsumed_uMol += actualBurn_uMol * oxidizableAtoms;
-						totalFuelBurned_uMol += actualBurn_uMol;
-
-						for (int i = start; i < end; i++)
-						{
-							int atomIdx = AtomicCompositionIndices[i];
-							if (atomIdx >= 0 && atomIdx < ElementOxideGasId.Length)
-							{
-								int productGasId = ElementOxideGasId[atomIdx];
-								if (productGasId >= 0 && productGasId < GasCount)
-								{
-									float stoichiometry = ElementOxideStoichiometry[atomIdx];
-									if (stoichiometry > 0)
-									{
-										uMoles[productGasId * RegionStride + rIdx] += (long)(actualBurn_uMol / (double)stoichiometry);
-									}
-								}
-							}
-						}
-
-						double burnedMoles = actualBurn_uMol * 1e-6;
-						totalHeatGenerated_J += burnedMoles * (double)EnthalpyOfCombustion_Jmol[g];
-					}
+					int slot = OxidizerSlot[o];
+					if (slot < 0 || BurnRecipeElectrons[f * k + slot] <= 0f) continue;
+					available += (double)uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o];
 				}
-			}
+				if (available <= 0) continue;
 
-			if (totalPotentialConsumed_uMol > 0 && totalOxidizerPotentialUMol > 0)
-			{
-				double consumeRatio = totalPotentialConsumed_uMol / totalOxidizerPotentialUMol;
-				for (int g = 0; g < GasCount; g++)
+				double maxBurn_uMol = (double)fuelUMol * BurnFractionPerSecond * (double)TimeStep;
+				double burned_uMol = 0;
+
+				for (int o = 0; o < GasCount; o++)
 				{
-					float potency = OxidizingPotency[g];
-					if (potency > 0)
-					{
-						int dataIdx = g * RegionStride + rIdx;
-						long consumed = (long)((double)uMoles[dataIdx] * consumeRatio);
-						uMoles[dataIdx] -= consumed;
-					}
+					int slot = OxidizerSlot[o];
+					if (slot < 0) continue;
+					int recipe = f * k + slot;
+					double electronsPerFuel = BurnRecipeElectrons[recipe];
+					if (electronsPerFuel <= 0) continue;
+
+					int oIdx = o * RegionStride + rIdx;
+					double electronsPerOx = OxidizerElectronsPerMole[o];
+					double have = (double)uMoles[oIdx] * electronsPerOx;
+					if (have <= 0) continue;
+
+					double burn = maxBurn_uMol * (have / available);
+					double need = burn * electronsPerFuel;
+					if (need > have) { burn = have / electronsPerFuel; need = have; }
+					if (burn < 1.0) continue;
+
+					double oxUsed = need / electronsPerOx;
+					uMoles[oIdx] -= (long)oxUsed;
+					int leftover = OxidizerLeftoverGas[o];
+					if (leftover >= 0)
+						uMoles[leftover * RegionStride + rIdx] += (long)(oxUsed * OxidizerLeftoverMoles[o]);
+
+					for (int i = BurnRecipeProductOffsets[recipe]; i < BurnRecipeProductOffsets[recipe + 1]; i++)
+						uMoles[BurnRecipeProductGas[i] * RegionStride + rIdx] += (long)(burn * BurnRecipeProductMoles[i]);
+
+					totalHeatGenerated_J += burn * 1e-6 * BurnRecipeHeat_Jmol[recipe] + oxUsed * 1e-6 * OxidizerHeat_Jmol[o];
+					burned_uMol += burn;
 				}
+
+				uMoles[f * RegionStride + rIdx] -= (long)burned_uMol;
+				totalFuelBurned_uMol += burned_uMol;
 			}
 
 			if (totalFuelBurned_uMol > 0)
@@ -167,11 +163,11 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 					// Liquid and solid in the region sit at the gas node's temperature, so they share the heat.
 					float airCapacity = math.max(1f, MixtureMolarCp[rIdx] - 8.314f) * (float)(totalUMol * 1e-6)
 					                  + (CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[rIdx] : 0f);
-					float capacity = airCapacity * AtmosphereCalc.GetTemperatureCapacityFactor(TemperatureK[rIdx]);
-
-					if (capacity > 1e-6f)
+					// Along the integrated capacity curve, so a fire's heat is what the region holds
+					// afterwards at any temperature (see AtmosphereCalc.SpecificEnergyK).
+					if (airCapacity > 1e-6f)
 					{
-						TemperatureK[rIdx] += (float)(totalHeatGenerated_J / capacity);
+						TemperatureK[rIdx] = ThermalMath.AddEnergy(TemperatureK[rIdx], airCapacity, (float)totalHeatGenerated_J);
 					}
 				}
 
