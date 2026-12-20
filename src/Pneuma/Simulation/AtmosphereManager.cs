@@ -23,6 +23,13 @@ namespace SolarWeb.Pneuma.Simulation
 		public AtmosphereJobLogger Logger { get; private set; }
 		public bool IsLoggingSessionActive => Logger.IsSessionActive;
 		public int SimulationTick { get; private set; }
+
+		/// <summary>
+		/// Number of Tick calls so far: simulation ticks, whatever <c>elapsedTicks</c> each one covered.
+		/// <see cref="SimulationTick"/> advances by elapsedTicks (game ticks), so a lifetime stated in
+		/// simulation ticks must be counted here.
+		/// </summary>
+		public int SimulationStep { get; private set; }
 		public int LoggingRemainingTicks { get; private set; }
 		private int ticksSinceBiologicalDangerUpdate = 0;
 
@@ -487,6 +494,7 @@ namespace SolarWeb.Pneuma.Simulation
 
 			stageStart = Logging.TickProfiler.Begin();
 			SimulationTick += elapsedTicks;
+			SimulationStep++;
 			if (LoggingRemainingTicks > 0)
 			{
 				LoggingRemainingTicks -= elapsedTicks;
@@ -940,6 +948,14 @@ namespace SolarWeb.Pneuma.Simulation
 		public Action<int, int, float, string>? HeatInjector;
 
 		/// <summary>
+		/// Injector for continuous thermostatted heat sources (AddHeatSource), same arguments as
+		/// <see cref="HeatInjector"/>. Separate because those sources are appliances blowing heat into the
+		/// air each tick (a fan heater, a cooler, ground heating its air), whereas HeatInjector receives
+		/// released lumps that a host may share between air and surfaces. Falls back to HeatInjector when unset.
+		/// </summary>
+		public Action<int, int, float, string>? HeatSourceInjector;
+
+		/// <summary>
 		/// Queue energy (host units) for a world cell. Applied early in the next simulation tick,
 		/// after pending splits are materialised, so it lands on the cell's final region.
 		/// </summary>
@@ -1034,7 +1050,7 @@ namespace SolarWeb.Pneuma.Simulation
 
 			heatSources[injectWorldIdx] = new HeatSource(
 					thermostatWorldIdx, energyPerGameTick, targetTempK, runWhileBelowTarget,
-					injectCutoffTempK, source, SimulationTick + ttlSimTicks, advectionRate);
+					injectCutoffTempK, source, SimulationStep + ttlSimTicks, advectionRate);
 		}
 
 		/// <summary>
@@ -1070,7 +1086,7 @@ namespace SolarWeb.Pneuma.Simulation
 		{
 			if (heatSources.Count == 0) return;
 
-			var injector = HeatInjector;
+			var injector = HeatSourceInjector ?? HeatInjector;
 			var worldToRegion = State.GridLookups.WorldToRegionIndex;
 			int tempLen = State.RegionPhysicsBuffer.TemperatureK.Length;
 
@@ -1078,7 +1094,10 @@ namespace SolarWeb.Pneuma.Simulation
 			{
 				HeatSource src = kvp.Value;
 
-				if (SimulationTick >= src.ExpirySimTick)
+				// Counted in simulation ticks, as ttlSimTicks says. Measured against SimulationTick (game
+				// ticks, 4 per sim tick in Kalyphos) the default 80 lapsed after 80 game ticks, while heaters
+				// refresh every 250 (TickRare): every thermostatted source ran under a third of the time.
+				if (SimulationStep >= src.ExpirySimTick)
 				{
 					expiredHeatSources.Add(kvp.Key);
 					continue;

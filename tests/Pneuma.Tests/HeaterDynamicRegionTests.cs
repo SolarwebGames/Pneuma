@@ -144,6 +144,77 @@ namespace SolarWeb.Pneuma.Tests
 
 
     /// <summary>Internal energy of every live region: gas (per-species Cv), the vacuum floor, shell and internal mass.</summary>
+    /// <summary>
+    /// A heater filling its own tile leaves ~0.4 mol of air in a 0.01 m³ cell, so each pulse of rated
+    /// power lifts that air tens of thousands of kelvin, where the capacity factor is ~100. Heat put in
+    /// at the cold air's capacity and drained into the heater's body at the hot air's capacity used to
+    /// hand the body ~140x what the air was given: a 21 °C thermostat ran a room past 800 °C. Along the
+    /// integrated capacity curve the room holds exactly what the heater delivered.
+    /// </summary>
+    [Test]
+    public void HeaterInNearlyFullCell_DeliversOnlyItsRatedEnergy()
+    {
+      const int heaterCell = 12;
+      using var manager = CreateSingleRoomSim(width: 5, height: 5, lowVolCellIdx: heaterCell, out var grid,
+          lowVolCellCapacityJK: 450_000f, lowVolCellConductanceWK: 500f);
+      for (int c = 0; c < 25; c++) grid.WorldPhysicsBuffer.CellVolumes[c] = c == heaterCell ? 0.01f : 2.5f;
+
+      double injected = 0;
+      manager.HeatSourceInjector = (_, regIdx, joules, _) =>
+      {
+        var p = grid.RegionPhysicsBuffer;
+        float baseCap = ThermalMath.GetRegionBaseThermalCapacity(grid.RegionGasComposition.TotalUMoles[regIdx],
+            p.RegionVolumes[regIdx], p.MixtureMolarCp[regIdx], p.CondensedHeatCapacity[regIdx]);
+        float before = p.TemperatureK[regIdx];
+        p.TemperatureK[regIdx] = ThermalMath.AddEnergy(before, baseCap, joules);
+        injected += ThermalMath.EnergyBetween(baseCap, before, p.TemperatureK[regIdx]);
+      };
+
+      // One tick first, as in a running game, so every region has its derived physics (mixture Cp).
+      manager.Tick(GameTickSeconds, elapsedTicks: 4);
+      manager.EnqueueSplit(heaterCell);
+      manager.RegionGraphMutator.ProcessQueue();
+      Assert.GreaterOrEqual(grid.GridLookups.WorldToRegionIndex[heaterCell], grid.DynamicRegionPoolStart,
+          "Precondition: the heater's cell split off");
+
+      double before = LiveEnergyIntegrated(grid);
+      for (int i = 0; i < 60; i++)
+      {
+        // ~272 kJ a game tick, the Kalyphos heater's rated output, as one pulse per sim tick.
+        manager.SetHeatSource(heaterCell, heaterCell, energyPerGameTick: 272_000f, targetTempK: 10_000f,
+            runWhileBelowTarget: true, source: "Building_Heater", ttlSimTicks: 80);
+        manager.Tick(GameTickSeconds, elapsedTicks: 4);
+      }
+      double gained = LiveEnergyIntegrated(grid) - before;
+      TestContext.Progress.WriteLine($"Heater delivered {injected / 1e6:F2} MJ; the room gained {gained / 1e6:F2} MJ");
+
+      Assert.Greater(injected, 1e6, "Precondition: the heater ran");
+      Assert.LessOrEqual(gained, injected * 1.01,
+          $"The room must not gain more than the heater put in (gained {gained / 1e6:F2} MJ of {injected / 1e6:F2} MJ)");
+      Assert.GreaterOrEqual(gained, injected * 0.95,
+          $"Nor may the heat vanish (gained {gained / 1e6:F2} MJ of {injected / 1e6:F2} MJ)");
+    }
+
+    /// <summary><see cref="LiveEnergy"/> along the integrated capacity curve (AtmosphereCalc.SpecificEnergyK).</summary>
+    private static double LiveEnergyIntegrated(AtmosphereGrid grid)
+    {
+      double[] cv = { 20.8, 21.1 };
+      var p = grid.RegionPhysicsBuffer;
+      double e = 0;
+      for (int r = 0; r < grid.LiveRegionEnd; r++)
+      {
+        if (r >= grid.DynamicRegionPoolStart && grid.DynamicRegions.Parent[r - grid.DynamicRegionPoolStart] < 0)
+          continue;
+        double cap = p.RegionVolumes[r] / 2.5 * ThermalMath.VacuumCapacityPerCellJK;
+        for (int g = 0; g < grid.GasCount; g++)
+          cap += grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(g, r)] * 1e-6 * cv[g];
+        e += cap * AtmosphereCalc.SpecificEnergyK(p.TemperatureK[r]);
+        e += p.EnclosingThermalCapacity[r] * AtmosphereCalc.SpecificEnergyK(p.EnclosingTemperatureK[r]);
+        e += p.InternalMassThermalCapacity[r] * AtmosphereCalc.SpecificEnergyK(p.InternalMassTemperatureK[r]);
+      }
+      return e;
+    }
+
     private static double LiveEnergy(AtmosphereGrid grid)
     {
       double[] cv = { 20.8, 21.1 };
@@ -279,7 +350,8 @@ namespace SolarWeb.Pneuma.Tests
       }
     }
 
-    private static AtmosphereManager CreateSingleRoomSim(int width, int height, int lowVolCellIdx, out AtmosphereGrid grid)
+    private static AtmosphereManager CreateSingleRoomSim(int width, int height, int lowVolCellIdx, out AtmosphereGrid grid,
+                                                         float lowVolCellCapacityJK = 1000f, float lowVolCellConductanceWK = 0.1f)
     {
       var atoms = new List<AtomDefinition>
       {
@@ -351,8 +423,8 @@ namespace SolarWeb.Pneuma.Tests
           regionCells.Add(idx);
 
           cellThermalCond[idx] = 0.1f;
-          cellThermalCap[idx] = 1000f;
-          cellStructCond[idx] = 0.1f;
+          cellThermalCap[idx] = idx == lowVolCellIdx ? lowVolCellCapacityJK : 1000f;
+          cellStructCond[idx] = idx == lowVolCellIdx ? lowVolCellConductanceWK : 0.1f;
           cellGasPerm[idx] = 1.0f;
           cellFlowArea[idx] = 2.5f;
           cellMaxP[idx] = 1000f;

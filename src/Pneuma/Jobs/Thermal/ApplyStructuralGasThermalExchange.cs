@@ -59,49 +59,47 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     {
       if (math.abs(eFlux) < 1e-10f && math.abs(iFlux) < 1e-10f) return;
 
-      float currentGasTemp = TemperatureK[rIdx];
-      float gasCap = ThermalMath.GetRegionThermalCapacity(
-          (float)TotalUMoles[rIdx], RegionVolumes[rIdx], MixtureMolarCp[rIdx], currentGasTemp, condensedCapacity: condensedJK);
+      // Every node moves along the integrated capacity curve (ThermalMath.AddEnergy), and each
+      // exchange is clamped to the pair's equilibrium on that curve. Dividing by capacity * factor(T)
+      // at each node's own temperature instead let a few moles flashed to ~1e5 K by a heater hand
+      // their walls ~100x the energy they gave up, because the gas was priced at ~100x the capacity
+      // it had been heated at.
+      float gasT = TemperatureK[rIdx];
+      float gasBase = ThermalMath.GetRegionBaseThermalCapacity(
+          (float)TotalUMoles[rIdx], RegionVolumes[rIdx], MixtureMolarCp[rIdx], condensedCapacity: condensedJK);
 
-      if (gasCap <= 1e-6f) return;
-
-      float totalActualFlux = 0f;
+      if (gasBase <= 1e-6f) return;
 
       // 1. Enclosing structure. Flux is positive into the gas.
-      float eCap = ThermalMath.GetStructureThermalCapacity(EnclosingThermalCapacity[rIdx], EnclosingTemperatureK[rIdx]);
-      if (eCap > 1e-6f && math.abs(eFlux) > 1e-10f)
+      float eBase = math.max(0f, EnclosingThermalCapacity[rIdx]);
+      if (eBase > 1e-6f && math.abs(eFlux) > 1e-10f)
       {
-        float dT = EnclosingTemperatureK[rIdx] - currentGasTemp;
-        float maxFlux = dT * (gasCap * eCap) / (gasCap + eCap);
+        float oldTemp = EnclosingTemperatureK[rIdx];
+        float maxFlux = ThermalMath.EquilibriumJoules(eBase, oldTemp, gasBase, gasT);
         if (math.abs(eFlux) > math.abs(maxFlux)) eFlux = maxFlux;
 
-        float oldTemp = EnclosingTemperatureK[rIdx];
-        float newTemp = math.max(1f, oldTemp - eFlux / eCap);
+        float newTemp = ThermalMath.AddEnergy(oldTemp, eBase, -eFlux);
         EnclosingTemperatureK[rIdx] = newTemp;
 
-        float actualFlux = -(newTemp - oldTemp) * eCap;
-        totalActualFlux += actualFlux;
-        currentGasTemp += actualFlux / gasCap;
+        // Gas receives exactly what the structure gave up (the 1 K floor aside).
+        gasT = ThermalMath.AddEnergy(gasT, gasBase, -ThermalMath.EnergyBetween(eBase, oldTemp, newTemp));
       }
 
       // 2. Internal mass, against the gas temperature the shell exchange just left.
-      float iCap = ThermalMath.GetStructureThermalCapacity(InternalMassThermalCapacity[rIdx], InternalMassTemperatureK[rIdx]);
-      if (iCap > 1e-6f && math.abs(iFlux) > 1e-10f)
+      float iBase = math.max(0f, InternalMassThermalCapacity[rIdx]);
+      if (iBase > 1e-6f && math.abs(iFlux) > 1e-10f)
       {
-        float dT = InternalMassTemperatureK[rIdx] - currentGasTemp;
-        float maxFlux = dT * (gasCap * iCap) / (gasCap + iCap);
+        float oldTemp = InternalMassTemperatureK[rIdx];
+        float maxFlux = ThermalMath.EquilibriumJoules(iBase, oldTemp, gasBase, gasT);
         if (math.abs(iFlux) > math.abs(maxFlux)) iFlux = maxFlux;
 
-        float oldTemp = InternalMassTemperatureK[rIdx];
-        float newTemp = math.max(1f, oldTemp - iFlux / iCap);
+        float newTemp = ThermalMath.AddEnergy(oldTemp, iBase, -iFlux);
         InternalMassTemperatureK[rIdx] = newTemp;
 
-        float actualFlux = -(newTemp - oldTemp) * iCap;
-        totalActualFlux += actualFlux;
+        gasT = ThermalMath.AddEnergy(gasT, gasBase, -ThermalMath.EnergyBetween(iBase, oldTemp, newTemp));
       }
 
-      // 3. Gas receives exactly what the structure gave up.
-      TemperatureK[rIdx] = math.max(1f, TemperatureK[rIdx] + totalActualFlux / gasCap);
+      TemperatureK[rIdx] = gasT;
     }
   }
 

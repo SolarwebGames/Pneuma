@@ -70,7 +70,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       bool aIsSentinel = iA == SentinelRegionIndex;
       bool bIsSentinel = iB == SentinelRegionIndex;
-      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+      float maxFlux = ThermalMath.CalculateMaxEquilibriumJoules(tA, tB, capA, capB, aIsSentinel, bIsSentinel);
 
       FaceRadiativeFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
     }

@@ -156,7 +156,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           }
         }
 
-        enthalpyJoules += ThermalMath.CalculateAdvectiveJoules(inflowHeatCapFlux, TemperatureKSnapshot[nbr], tSelf);
+        enthalpyJoules += ThermalMath.CalculateAdvectiveJoules(inflowHeatCapFlux, inflowUMoles, TemperatureKSnapshot[nbr], tSelf);
       }
 
       // Net mass loss expands the gas that stays behind and net gain compresses it. Only the net
@@ -178,15 +178,17 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       if (netInflow != 0f && tNow != tSelf)
       {
         float n = (float)TotalUMoles[simIdx];
-        float capBefore = ThermalMath.GetRegionThermalCapacity(n, RegionVolumes[simIdx], MixtureMolarCp[simIdx], tNow, CondensedJK(simIdx));
-        float capAfter = ThermalMath.GetRegionThermalCapacity(math.max(0f, n + netInflow), RegionVolumes[simIdx], MixtureMolarCp[simIdx], tNow, CondensedJK(simIdx));
-        enthalpyJoules += (capAfter - capBefore) * (tSelf - tNow);
+        // Along the integrated capacity curve, so the re-pricing stays exact above 100 °C too.
+        float capBefore = ThermalMath.GetRegionBaseThermalCapacity(n, RegionVolumes[simIdx], MixtureMolarCp[simIdx], CondensedJK(simIdx));
+        float capAfter = ThermalMath.GetRegionBaseThermalCapacity(math.max(0f, n + netInflow), RegionVolumes[simIdx], MixtureMolarCp[simIdx], CondensedJK(simIdx));
+        enthalpyJoules += (capAfter - capBefore)
+            * (AtmosphereCalc.SpecificEnergyK(tSelf) - AtmosphereCalc.SpecificEnergyK(tNow));
       }
 
       if (pumpJoules != 0f && EnclosingTemperatureK.IsCreated && EnclosingThermalCapacity.IsCreated
           && ThermalMath.UsesShellNode(EnclosingThermalCapacity[simIdx], false))
       {
-        EnclosingTemperatureK[simIdx] = math.max(1f, EnclosingTemperatureK[simIdx] + pumpJoules / EnclosingThermalCapacity[simIdx]);
+        EnclosingTemperatureK[simIdx] = ThermalMath.AddEnergy(EnclosingTemperatureK[simIdx], EnclosingThermalCapacity[simIdx], pumpJoules);
       }
       else
       {

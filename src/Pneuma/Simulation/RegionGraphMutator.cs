@@ -273,7 +273,8 @@ namespace SolarWeb.Pneuma.Simulation
         State.RegionGasComposition.TotalUMoles[src] = srcTotal - takenFromSrc;
         dynTotal += takenFromSrc;
 
-        tempMoleSum += (double)takenFromSrc * State.RegionPhysicsBuffer.TemperatureK[src];
+        // Energy content, not temperature, so the blend holds above 100 °C (AtmosphereCalc.SpecificEnergyK).
+        tempMoleSum += (double)takenFromSrc * SolarWeb.Pneuma.MathA.AtmosphereCalc.SpecificEnergyK(State.RegionPhysicsBuffer.TemperatureK[src]);
 
         State.RegionPhysicsBuffer.RegionVolumes[src] = srcVol - volFrom;
 
@@ -291,9 +292,10 @@ namespace SolarWeb.Pneuma.Simulation
       // the way back. Labelling gas drawn from a cold room at the donor's temperature would create
       // energy out of the graph mutation — the exact failure this change exists to close.
       float donorTempK = (dynTotal > 0)
-        ? (float)(tempMoleSum / dynTotal)
+        ? SolarWeb.Pneuma.MathA.AtmosphereCalc.TemperatureFromSpecificEnergyK((float)(tempMoleSum / dynTotal))
         : State.RegionPhysicsBuffer.TemperatureK[donorRegIdx];
       State.RegionPhysicsBuffer.MaxPressureKpa[dynRegIdx] = State.RegionPhysicsBuffer.MaxPressureKpa[donorRegIdx];
+      SeedDerivedThermal(dynRegIdx, donorRegIdx);
       State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = donorTempK;
       State.RegionPhysicsBuffer.PreviousTemperatureK[dynRegIdx] = donorTempK;
       if (State.RegionPhysicsBuffer.RoomCurrentTemperatureK.IsCreated && donorRegIdx < State.RegionPhysicsBuffer.RoomCurrentTemperatureK.Length)
@@ -417,6 +419,7 @@ namespace SolarWeb.Pneuma.Simulation
       // ── Copy temperature and volume ───────────────────────────────────
       float parentTempK = State.RegionPhysicsBuffer.TemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.MaxPressureKpa[dynRegIdx] = State.RegionPhysicsBuffer.MaxPressureKpa[parentRegIdx];
+      SeedDerivedThermal(dynRegIdx, parentRegIdx);
       State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = parentTempK;
       State.RegionPhysicsBuffer.PreviousTemperatureK[dynRegIdx] = parentTempK;
       if (State.RegionPhysicsBuffer.RoomCurrentTemperatureK.IsCreated && parentRegIdx < State.RegionPhysicsBuffer.RoomCurrentTemperatureK.Length)
@@ -489,7 +492,7 @@ namespace SolarWeb.Pneuma.Simulation
         {
           float prevT = State.RegionPhysicsBuffer.TemperatureK[parentRegIdx];
           State.RegionPhysicsBuffer.TemperatureK[parentRegIdx] =
-            (float)(((prevT * (double)prevTotal) + (req.TemperatureK * (double)req.AmountUMol)) / newTotal);
+            SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(prevTotal, prevT, req.AmountUMol, req.TemperatureK);
         }
 
         if (State.RegionStates.IsActive.IsCreated && parentRegIdx < State.RegionStates.IsActive.Length)
@@ -533,10 +536,11 @@ namespace SolarWeb.Pneuma.Simulation
       // ── Mix temperatures and split volume/capacity ────────────────────
       float tParent = State.RegionPhysicsBuffer.TemperatureK[parentRegIdx];
       State.RegionPhysicsBuffer.MaxPressureKpa[dynRegIdx] = State.RegionPhysicsBuffer.MaxPressureKpa[parentRegIdx];
+      SeedDerivedThermal(dynRegIdx, parentRegIdx);
       if (dynTotal + req.AmountUMol > 0)
       {
         State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] =
-          ((tParent * dynTotal) + (req.TemperatureK * req.AmountUMol)) / (dynTotal + req.AmountUMol);
+          SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(dynTotal, tParent, req.AmountUMol, req.TemperatureK);
       }
       else
       {
@@ -1036,7 +1040,7 @@ namespace SolarWeb.Pneuma.Simulation
         float tDyn = State.RegionPhysicsBuffer.TemperatureK[dynRegIdx];
         float tTarget = State.RegionPhysicsBuffer.TemperatureK[targetRegIdx];
         State.RegionPhysicsBuffer.TemperatureK[targetRegIdx] =
-          (tDyn * dynTotal + tTarget * targetTotal) / totalMoles;
+          SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(dynTotal, tDyn, targetTotal, tTarget);
       }
     }
 
@@ -1238,7 +1242,7 @@ namespace SolarWeb.Pneuma.Simulation
         {
           float tTarget = State.RegionPhysicsBuffer.TemperatureK[target];
           State.RegionPhysicsBuffer.TemperatureK[target] =
-            (tDyn * received + tTarget * targetTotal) / combined;
+            SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(received, tDyn, targetTotal, tTarget);
         }
 
         // See SplitDetached: volume changed here too, and a quiescent region skips the derived
@@ -1257,9 +1261,34 @@ namespace SolarWeb.Pneuma.Simulation
     /// Gas has its own paths; condensed matter was never moved by region-graph changes, which lost a
     /// flood's water whenever a breach cell was absorbed and left it in freed slots to reappear.
     /// </summary>
+    /// <summary>
+    /// Gives a newly split region its donor's mixture Cp until SyncRegionTotalMoles recomputes it.
+    /// The slot otherwise keeps whatever its last occupant left, or 0, for the rest of the tick, and
+    /// heat sources inject before any job runs: a heater whose cell had just been split priced its
+    /// pulse at the 1 J/mol/K floor, ~20x too hot, and the jobs then re-priced that gas at its real Cp.
+    /// The split gas is drawn in the donor's proportions, so its Cp is the donor's exactly.
+    /// </summary>
+    private void SeedDerivedThermal(int dynRegIdx, int donorRegIdx)
+    {
+      var phys = State.RegionPhysicsBuffer;
+      if (phys.MixtureMolarCp.IsCreated && donorRegIdx >= 0 && donorRegIdx < phys.MixtureMolarCp.Length)
+        phys.MixtureMolarCp[dynRegIdx] = phys.MixtureMolarCp[donorRegIdx];
+    }
+
     private void MoveCondensed(int src, int dst, double frac)
     {
       if (frac <= 0) return;
+
+      // The condensed phase's heat capacity travels with it, or the split cell's share of a pool sits
+      // at zero capacity (and the donor keeps it) until the next sync.
+      var condensedCap = State.RegionPhysicsBuffer.CondensedHeatCapacity;
+      if (condensedCap.IsCreated && src >= 0 && dst >= 0 && src < condensedCap.Length && dst < condensedCap.Length)
+      {
+        float moved = (float)(condensedCap[src] * frac);
+        condensedCap[src] -= moved;
+        condensedCap[dst] += moved;
+      }
+
       MoveCondensedRows(State.LiquidComposition, src, dst, frac);
       MoveCondensedRows(State.SolidComposition, src, dst, frac);
     }
@@ -1358,7 +1387,7 @@ namespace SolarWeb.Pneuma.Simulation
       {
         float tDynE = State.RegionPhysicsBuffer.EnclosingTemperatureK[dynRegIdx];
         float tParentE = State.RegionPhysicsBuffer.EnclosingTemperatureK[parentRegIdx];
-        float blended = (dynECap * tDynE + parentECap * tParentE) / totalECap;
+        float blended = SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(dynECap, tDynE, parentECap, tParentE);
         State.RegionPhysicsBuffer.EnclosingTemperatureK[parentRegIdx] = blended;
         State.RegionPhysicsBuffer.PreviousEnclosingTemperatureK[parentRegIdx] = blended;
       }
@@ -1370,7 +1399,7 @@ namespace SolarWeb.Pneuma.Simulation
       {
         float tDynI = State.RegionPhysicsBuffer.InternalMassTemperatureK[dynRegIdx];
         float tParentI = State.RegionPhysicsBuffer.InternalMassTemperatureK[parentRegIdx];
-        float blended = (dynICap * tDynI + parentICap * tParentI) / totalICap;
+        float blended = SolarWeb.Pneuma.MathA.ThermalMath.BlendTemperature(dynICap, tDynI, parentICap, tParentI);
         State.RegionPhysicsBuffer.InternalMassTemperatureK[parentRegIdx] = blended;
         State.RegionPhysicsBuffer.PreviousInternalMassTemperatureK[parentRegIdx] = blended;
       }
@@ -1393,6 +1422,7 @@ namespace SolarWeb.Pneuma.Simulation
       State.RegionPhysicsBuffer.SettledCondensate[dynRegIdx] = 0;
       State.RegionPhysicsBuffer.Floodable[dynRegIdx] = 0;
       State.RegionPhysicsBuffer.TemperatureK[dynRegIdx] = 0f;
+      if (State.RegionPhysicsBuffer.CondensedHeatCapacity.IsCreated) State.RegionPhysicsBuffer.CondensedHeatCapacity[dynRegIdx] = 0f;
 
       // ── Tombstone dynamic faces (zero-flux sentinel-sentinel) ─────────
       int faceStart = State.DynamicRegions.FaceStart[slot];

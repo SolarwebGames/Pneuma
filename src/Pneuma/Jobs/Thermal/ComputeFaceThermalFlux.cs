@@ -127,7 +127,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
       float capA = aIsSentinel ? 0f : Capacity(iA);
       float capB = bIsSentinel ? 0f : Capacity(iB);
-      float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+      float maxFlux = ThermalMath.CalculateMaxEquilibriumJoules(tA, tB, capA, capB, aIsSentinel, bIsSentinel);
 
       if (RegionFaceOffsets.IsCreated)
       {

@@ -109,7 +109,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         {
           // Heat transfer runs on the game-day clock (ThermalMath.PhysicalSecondsPerSimSecond).
           float flux = conductance * dT * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
-          float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(dT, capA, capB, aIsSentinel, bIsSentinel);
+          float maxFlux = ThermalMath.CalculateMaxEquilibriumJoules(tA, tB, capA, capB, aIsSentinel, bIsSentinel);
           EnclosingFaceThermalFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
         }
       }
@@ -136,7 +136,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
           float tA4 = tA * tA * tA * tA;
           float tB4 = radTB * radTB * radTB * radTB;
           float radFlux = epsilon * StefanBoltzmann * area * (tA4 - tB4) * TimeStep * ThermalMath.PhysicalSecondsPerSimSecond;
-          float maxRadFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - radTB, capA, radCapB, aIsSentinel, bIsSentinel);
+          float maxRadFlux = ThermalMath.CalculateMaxEquilibriumJoules(tA, radTB, capA, radCapB, aIsSentinel, bIsSentinel);
           FaceRadiativeFlux[fIdx] = ThermalMath.ClampToEquilibriumFlux(radFlux, maxRadFlux);
         }
       }

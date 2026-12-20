@@ -144,7 +144,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
             if (pumpWorkJ != 0f && EnclosingTemperatureK.IsCreated && EnclosingThermalCapacity.IsCreated
                 && ThermalMath.UsesShellNode(EnclosingThermalCapacity[dest], false))
             {
-              EnclosingTemperatureK[dest] = math.max(1f, EnclosingTemperatureK[dest] + pumpWorkJ / EnclosingThermalCapacity[dest]);
+              EnclosingTemperatureK[dest] = ThermalMath.AddEnergy(EnclosingTemperatureK[dest], EnclosingThermalCapacity[dest], pumpWorkJ);
             }
             else if (pumpWorkJ != 0f)
             {
@@ -164,7 +164,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
 
         // Cold gas arriving chills as warm gas warms: signed, as the static job.
         float advJoules = ThermalMath.CalculateAdvectiveJoules(
-            math.abs(totalHeatCapFlux), TemperatureKSnapshot[sending], TemperatureKSnapshot[receiving]);
+            math.abs(totalHeatCapFlux), math.abs(totalUMolFlux), TemperatureKSnapshot[sending], TemperatureKSnapshot[receiving]);
         if (advJoules != 0f)
         {
           PendingJoules[receiving] += advJoules;
@@ -196,9 +196,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float temp = TemperatureK[reg];
         if (netInflow != 0f && temp != tSelf)
         {
-          float capBefore = ThermalMath.GetRegionThermalCapacity(nBase, RegionVolumes[reg], MixtureMolarCp[reg], temp, CondensedJK(reg));
-          float capAfter = ThermalMath.GetRegionThermalCapacity(math.max(0f, nBase + netInflow), RegionVolumes[reg], MixtureMolarCp[reg], temp, CondensedJK(reg));
-          joules += (capAfter - capBefore) * (tSelf - temp);
+          float capBefore = ThermalMath.GetRegionBaseThermalCapacity(nBase, RegionVolumes[reg], MixtureMolarCp[reg], CondensedJK(reg));
+          float capAfter = ThermalMath.GetRegionBaseThermalCapacity(math.max(0f, nBase + netInflow), RegionVolumes[reg], MixtureMolarCp[reg], CondensedJK(reg));
+          joules += (capAfter - capBefore) * (AtmosphereCalc.SpecificEnergyK(tSelf) - AtmosphereCalc.SpecificEnergyK(temp));
         }
 
         if (joules != 0f || netInflow != 0f)

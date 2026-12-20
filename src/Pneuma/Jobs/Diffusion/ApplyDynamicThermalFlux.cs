@@ -46,7 +46,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         bool bIsSentinel = (iB == SentinelRegionIndex || iB < 0);
 
         // Re-clamped against the live temperatures: faces are applied one after another, so an earlier
-        // face may already have moved one of these regions toward the other.
+        // face may already have moved one of these regions toward the other. That clamp is exact
+        // (CalculateMaxEquilibriumJoules), so both sides take the whole flux unbounded: capping one
+        // side's step and not the other's created energy.
         float tA = aIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iA];
         float tB = bIsSentinel ? TemperatureK[SentinelRegionIndex] : TemperatureK[iB];
 
@@ -55,20 +57,20 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float capB = bIsSentinel ? 0f
           : ThermalMath.GetRegionThermalCapacity((float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], tB, condensedCapacity: CondensedJK(iB));
 
-        float maxFlux = ThermalMath.CalculateMaxEquilibriumFlux(tA - tB, capA, capB, aIsSentinel, bIsSentinel);
+        float maxFlux = ThermalMath.CalculateMaxEquilibriumJoules(tA, tB, capA, capB, aIsSentinel, bIsSentinel);
         flux = ThermalMath.ClampToEquilibriumFlux(flux, maxFlux);
 
         if (!aIsSentinel)
         {
           float temp = TemperatureK[iA];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], -flux, condensedCapacity: CondensedJK(iA));
+          ThermalMath.ApplyHeatExact(ref temp, (float)TotalUMoles[iA], RegionVolumes[iA], MixtureMolarCp[iA], -flux, condensedCapacity: CondensedJK(iA));
           TemperatureK[iA] = temp;
         }
 
         if (!bIsSentinel)
         {
           float temp = TemperatureK[iB];
-          ThermalMath.ApplyHeat(ref temp, (float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], flux, condensedCapacity: CondensedJK(iB));
+          ThermalMath.ApplyHeatExact(ref temp, (float)TotalUMoles[iB], RegionVolumes[iB], MixtureMolarCp[iB], flux, condensedCapacity: CondensedJK(iB));
           TemperatureK[iB] = temp;
         }
       }
@@ -141,14 +143,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       if (shellJoules != 0f)
       {
         float shellTemp = EnclosingTemperatureK[region];
-        ThermalMath.ApplyStructureHeat(ref shellTemp, shellCapacity, shellJoules);
+        ThermalMath.ApplyStructureHeatExact(ref shellTemp, shellCapacity, shellJoules);
         EnclosingTemperatureK[region] = shellTemp;
       }
 
       if (gasJoules != 0f)
       {
         float gasTemp = TemperatureK[region];
-        ThermalMath.ApplyHeat(ref gasTemp, (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], gasJoules, condensedCapacity: CondensedJK(region));
+        ThermalMath.ApplyHeatExact(ref gasTemp, (float)TotalUMoles[region], RegionVolumes[region], MixtureMolarCp[region], gasJoules, condensedCapacity: CondensedJK(region));
         TemperatureK[region] = gasTemp;
       }
     }

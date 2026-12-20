@@ -62,12 +62,70 @@ namespace SolarWeb.Pneuma.MathA
     public static float GetRegionThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float temperatureK,
                                                  float condensedCapacity = 0f)
     {
+      return GetRegionBaseThermalCapacity(totalUMoles, volume, mixtureMolarCp, condensedCapacity)
+             * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+    }
+
+    /// <summary>
+    /// The gas node's capacity (J/K) before the high-temperature factor: what
+    /// <see cref="GetRegionThermalCapacity"/> returns at or below 100 °C. Energy is stored as this
+    /// times <see cref="AtmosphereCalc.SpecificEnergyK"/>; heat is applied with <see cref="AddEnergy"/>.
+    /// <see cref="GetRegionThermalCapacity"/> is the slope of that curve at one temperature, fit only for
+    /// estimating step limits.
+    /// </summary>
+    public static float GetRegionBaseThermalCapacity(float totalUMoles, float volume, float mixtureMolarCp, float condensedCapacity = 0f)
+    {
       float moles = totalUMoles / 1_000_000f;
       // Floor guards a degenerate mixture; it cannot bind on a real gas (monatomic Cv is 12.5).
       float mixtureMolarCv = math.max(1f, mixtureMolarCp - 8.314f);
       float airCapacity = mixtureMolarCv * moles;
       float vacuumCapacity = (volume / 2.5f) * VacuumCapacityPerCellJK;
-      return (airCapacity + vacuumCapacity + math.max(0f, condensedCapacity)) * AtmosphereCalc.GetTemperatureCapacityFactor(temperatureK);
+      return airCapacity + vacuumCapacity + math.max(0f, condensedCapacity);
+    }
+
+    /// <summary>
+    /// The temperature a node of base capacity <paramref name="baseCapacity"/> (J/K) at
+    /// <paramref name="temperatureK"/> reaches after taking <paramref name="joules"/>, along the
+    /// integrated capacity curve (<see cref="AtmosphereCalc.SpecificEnergyK"/>). Exact: the node's
+    /// energy changes by precisely <paramref name="joules"/> unless the 1 K floor binds. Every heat
+    /// application goes through this, so heat moved between two nodes is conserved at any temperature.
+    /// </summary>
+    public static float AddEnergy(float temperatureK, float baseCapacity, float joules)
+    {
+      if (baseCapacity <= 1e-6f || joules == 0f) return temperatureK;
+      float u = AtmosphereCalc.SpecificEnergyK(temperatureK) + joules / baseCapacity;
+      return math.max(1f, AtmosphereCalc.TemperatureFromSpecificEnergyK(u));
+    }
+
+    /// <summary>Joules a node of base capacity <paramref name="baseCapacity"/> gains going from <paramref name="fromK"/> to <paramref name="toK"/>.</summary>
+    public static float EnergyBetween(float baseCapacity, float fromK, float toK)
+    {
+      return baseCapacity * (AtmosphereCalc.SpecificEnergyK(toK) - AtmosphereCalc.SpecificEnergyK(fromK));
+    }
+
+    /// <summary>
+    /// Joules node A must hand node B for the two to reach one temperature, along the integrated curve
+    /// (positive when A is the hotter). The exact counterpart of <see cref="CalculateMaxEquilibriumFlux"/>.
+    /// </summary>
+    public static float EquilibriumJoules(float baseA, float tA, float baseB, float tB)
+    {
+      if (baseA <= 1e-6f || baseB <= 1e-6f) return 0f;
+      float uA = AtmosphereCalc.SpecificEnergyK(tA);
+      float uB = AtmosphereCalc.SpecificEnergyK(tB);
+      float uEq = (baseA * uA + baseB * uB) / (baseA + baseB);
+      return baseA * (uA - uEq);
+    }
+
+    /// <summary>
+    /// The temperature two bodies settle at when merged, weighted by base capacity (or by moles, for
+    /// gas of one mixture). Blending the temperatures themselves conserves energy only below 100 °C.
+    /// </summary>
+    public static float BlendTemperature(float weightA, float tA, float weightB, float tB)
+    {
+      float w = weightA + weightB;
+      if (w <= 0f) return weightA > weightB ? tA : tB;
+      float u = (weightA * AtmosphereCalc.SpecificEnergyK(tA) + weightB * AtmosphereCalc.SpecificEnergyK(tB)) / w;
+      return AtmosphereCalc.TemperatureFromSpecificEnergyK(u);
     }
 
     /// <summary>
@@ -93,6 +151,27 @@ namespace SolarWeb.Pneuma.MathA
     /// Computes the maximum equilibrium heat transfer (Joules) between two thermal capacities
     /// across a temperature difference dT = tA - tB in a single explicit timestep.
     /// Returns maxFlux with the same sign as dT (positive means A loses heat to B).
+    /// </summary>
+    public static float CalculateMaxEquilibriumJoules(float tA, float tB, float capA, float capB, bool aIsSentinel, bool bIsSentinel)
+    {
+      // Along the integrated capacity curve. The tangent form below, dT * capA*capB/(capA+capB), takes
+      // each node's capacity at its own temperature; the curve is convex, so at the hot end that
+      // overstates what the node holds above equilibrium (about 2x for gas flashed to 16 000 K), the
+      // sender bottoms out at the 1 K floor, and the receiver keeps the difference — energy from nowhere.
+      // capA and capB are the tangent capacities at tA and tB, as every caller computes them.
+      if (aIsSentinel && bIsSentinel) return 0f;
+      float uA = AtmosphereCalc.SpecificEnergyK(tA);
+      float uB = AtmosphereCalc.SpecificEnergyK(tB);
+      if (aIsSentinel) return capB / AtmosphereCalc.GetTemperatureCapacityFactor(tB) * (uA - uB);
+      if (bIsSentinel) return capA / AtmosphereCalc.GetTemperatureCapacityFactor(tA) * (uA - uB);
+      if (capA <= 1e-6f || capB <= 1e-6f) return 0f;
+      return EquilibriumJoules(capA / AtmosphereCalc.GetTemperatureCapacityFactor(tA), tA,
+                               capB / AtmosphereCalc.GetTemperatureCapacityFactor(tB), tB);
+    }
+
+    /// <summary>
+    /// Tangent-capacity estimate of <see cref="CalculateMaxEquilibriumJoules"/>, exact only while both
+    /// nodes are at or below 100 °C. Prefer <see cref="CalculateMaxEquilibriumJoules"/>.
     /// </summary>
     public static float CalculateMaxEquilibriumFlux(float dT, float capA, float capB, bool aIsSentinel, bool bIsSentinel)
     {
@@ -175,13 +254,19 @@ namespace SolarWeb.Pneuma.MathA
     public static void ApplyHeat(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules, float arrivingUMoles = 0f,
                                  float condensedCapacity = 0f)
     {
-      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, condensedCapacity);
+      float baseCapacity = GetRegionBaseThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, condensedCapacity);
+      temperatureK = ApplyClampedEnergy(temperatureK, baseCapacity, joules);
+    }
 
-      if (capacity > 1e-6f)
-      {
-        float deltaT = math.clamp(joules / capacity, -MaxDeltaTPerApply, MaxDeltaTPerApply);
-        temperatureK = math.max(1f, temperatureK + deltaT);
-      }
+    /// <summary>
+    /// <see cref="AddEnergy"/> with the step bounded to <see cref="MaxDeltaTPerApply"/>, the stability
+    /// guard ApplyHeat and ApplyStructureHeat have always applied.
+    /// </summary>
+    private static float ApplyClampedEnergy(float temperatureK, float baseCapacity, float joules)
+    {
+      if (baseCapacity <= 1e-6f) return temperatureK;
+      float after = AddEnergy(temperatureK, baseCapacity, joules);
+      return math.max(1f, math.clamp(after, temperatureK - MaxDeltaTPerApply, temperatureK + MaxDeltaTPerApply));
     }
 
     /// <summary>
@@ -201,32 +286,57 @@ namespace SolarWeb.Pneuma.MathA
     public static void ApplyHeat(ref float temperatureK, ref float carryJ, float totalUMoles, float volume, float mixtureMolarCp,
                                  float joules, float arrivingUMoles = 0f, float condensedCapacity = 0f)
     {
-      float capacity = GetRegionThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, temperatureK, condensedCapacity);
-      if (capacity <= 1e-6f)
+      float baseCapacity = GetRegionBaseThermalCapacity(totalUMoles + arrivingUMoles, volume, mixtureMolarCp, condensedCapacity);
+      if (baseCapacity <= 1e-6f)
       {
         carryJ = 0f;
         return;
       }
 
       float total = joules + carryJ;
-      float deltaT = math.clamp(total / capacity, -MaxDeltaTPerApply, MaxDeltaTPerApply);
       float before = temperatureK;
-      temperatureK = math.max(1f, before + deltaT);
-      float droppedK = deltaT - (temperatureK - before);
-      float maxCarry = capacity * MaxHeatCarryK;
-      carryJ = math.clamp(droppedK * capacity, -maxCarry, maxCarry);
+      float slope = baseCapacity * AtmosphereCalc.GetTemperatureCapacityFactor(before);
+      // Below the factor's onset this is exactly the old linear update, so the carry still catches
+      // what float rounding drops. Above it, rounding against the curve is far smaller than the carry
+      // bound; the clamp only discards a stability-capped step's excess, as it always has.
+      float deltaT = math.clamp(total / slope, -MaxDeltaTPerApply, MaxDeltaTPerApply);
+      if (before + deltaT <= AtmosphereCalc.CapacityFactorOnsetK && before <= AtmosphereCalc.CapacityFactorOnsetK)
+      {
+        temperatureK = math.max(1f, before + deltaT);
+        float droppedK = deltaT - (temperatureK - before);
+        float maxCarry = baseCapacity * MaxHeatCarryK;
+        carryJ = math.clamp(droppedK * baseCapacity, -maxCarry, maxCarry);
+        return;
+      }
+
+      temperatureK = ApplyClampedEnergy(before, baseCapacity, total);
+      float droppedJ = total - EnergyBetween(baseCapacity, before, temperatureK);
+      float maxCarryJ = slope * MaxHeatCarryK;
+      carryJ = math.clamp(droppedJ, -maxCarryJ, maxCarryJ);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyHeat(ref float, float, float, float, float, float, float)"/> without the
+    /// <see cref="MaxDeltaTPerApply"/> bound, for a flux already clamped to its pair's equilibrium
+    /// against live temperatures. Bounding only one side of such a pair is what breaks it: a cell a
+    /// heater had flashed to ~60 000 K could shed 150 K a face while the room took every joule.
+    /// </summary>
+    public static void ApplyHeatExact(ref float temperatureK, float totalUMoles, float volume, float mixtureMolarCp, float joules,
+                                      float condensedCapacity = 0f)
+    {
+      temperatureK = AddEnergy(temperatureK, GetRegionBaseThermalCapacity(totalUMoles, volume, mixtureMolarCp, condensedCapacity), joules);
+    }
+
+    /// <summary><see cref="ApplyStructureHeat"/> without the step bound; see <see cref="ApplyHeatExact"/>.</summary>
+    public static void ApplyStructureHeatExact(ref float temperatureK, float capacity, float joules)
+    {
+      temperatureK = AddEnergy(temperatureK, math.max(0f, capacity), joules);
     }
 
     /// <summary>Applies energy flux (Joules) to a structural node of the given raw capacity (J/K).</summary>
     public static void ApplyStructureHeat(ref float temperatureK, float capacity, float joules)
     {
-      float c = GetStructureThermalCapacity(capacity, temperatureK);
-
-      if (c > 1e-6f)
-      {
-        float deltaT = math.clamp(joules / c, -MaxDeltaTPerApply, MaxDeltaTPerApply);
-        temperatureK = math.max(1f, temperatureK + deltaT);
-      }
+      temperatureK = ApplyClampedEnergy(temperatureK, math.max(0f, capacity), joules);
     }
 
     // ── Pump power ────────────────────────────────────────────────────────────────
@@ -439,8 +549,9 @@ namespace SolarWeb.Pneuma.MathA
     /// roughly doubling a station's heat loss.
     ///
     /// Floors pass straight through: what lies under a floor is terrain, not air. A foundation on an
-    /// airless moon really does conduct into the regolith, and a platform over space already carries
-    /// zero conductance from its Space layer.
+    /// airless moon really does conduct into the regolith. A platform over space must arrive with zero
+    /// conductance from the host: its Space layer breaks the series path, and a deck laid as base
+    /// terrain with no Space layer under it is zeroed by the host (Kalyphos's SpansVacuum flag).
     /// </summary>
     public static float OutdoorBoundaryConductance(float solidConductance, float surfaceAreaM2, float outdoorPressureKpa, byte faceType)
     {
@@ -616,6 +727,30 @@ namespace SolarWeb.Pneuma.MathA
     {
       if (inflowHeatCapFlux <= 0f) return 0f;
       return inflowHeatCapFlux * 1e-6f * (tNeighbor - tSelf);
+    }
+
+    /// <summary>
+    /// <see cref="CalculateAdvectiveJoules(float, float, float)"/> plus the internal energy the
+    /// high-temperature capacity factor adds to the arriving gas: its Cv share
+    /// (<paramref name="inflowHeatCapFlux"/> - R * <paramref name="inflowUMoles"/>) times the excess
+    /// <see cref="AtmosphereCalc.ExcessSpecificEnergyK"/> it carries over the gas it joins.
+    ///
+    /// With energy stored as Cv * SpecificEnergyK(T), the rigid-volume balance reads
+    ///     n'*Cv*U(T') = n*Cv*U(T) + in*(Cv*U(Tin) + R*Tin) - out*(Cv*U(T) + R*T) + Q,
+    /// which is the linear balance (mixing Cp*(Tin - T), flow work R*T*net) plus exactly this term.
+    /// Zero whenever both temperatures are at or below 100 °C.
+    /// </summary>
+    public static float CalculateAdvectiveJoules(float inflowHeatCapFlux, float inflowUMoles, float tNeighbor, float tSelf)
+    {
+      if (inflowHeatCapFlux <= 0f) return 0f;
+      float joules = inflowHeatCapFlux * 1e-6f * (tNeighbor - tSelf);
+      float excess = AtmosphereCalc.ExcessSpecificEnergyK(tNeighbor) - AtmosphereCalc.ExcessSpecificEnergyK(tSelf);
+      if (excess != 0f)
+      {
+        float cvFlux = math.max(0f, inflowHeatCapFlux - 8.314f * math.abs(inflowUMoles));
+        joules += cvFlux * 1e-6f * excess;
+      }
+      return joules;
     }
 
     /// <summary>

@@ -771,7 +771,8 @@ namespace SolarWeb.Pneuma.Simulation
 
         // Temperature: volume-weighted accumulation across contributing old regions
         float cellVol = newGrid.WorldPhysicsBuffer.CellVolumes[wIdx];
-        weightedTemp[newR] += snap.TemperatureK[oldR] * cellVol;
+        // Energy content rather than temperature, so the blend conserves above 100 °C too.
+        weightedTemp[newR] += SolarWeb.Pneuma.MathA.AtmosphereCalc.SpecificEnergyK(snap.TemperatureK[oldR]) * cellVol;
         totalVol[newR] += cellVol;
 
         // A cell with no structure of its own still carries its old region's structure temperature
@@ -779,8 +780,8 @@ namespace SolarWeb.Pneuma.Simulation
         var topo = newGrid.TopologyBuffer;
         float shellWeight = System.Math.Max(1e-3f, topo.CellTopCapacity[wIdx] + topo.CellBottomCapacity[wIdx]);
         float internalWeight = System.Math.Max(1e-3f, topo.CellThermalCapacity[wIdx]);
-        weightedEnclosingTemp[newR] += snap.EnclosingTemperatureK[oldR] * shellWeight;
-        weightedInternalMassTemp[newR] += snap.InternalMassTemperatureK[oldR] * internalWeight;
+        weightedEnclosingTemp[newR] += SolarWeb.Pneuma.MathA.AtmosphereCalc.SpecificEnergyK(snap.EnclosingTemperatureK[oldR]) * shellWeight;
+        weightedInternalMassTemp[newR] += SolarWeb.Pneuma.MathA.AtmosphereCalc.SpecificEnergyK(snap.InternalMassTemperatureK[oldR]) * internalWeight;
         totalShellWeight[newR] += shellWeight;
         totalInternalWeight[newR] += internalWeight;
 
@@ -800,9 +801,9 @@ namespace SolarWeb.Pneuma.Simulation
         // Received cells from the old grid, so its gas content — vacuum included — is real.
         if (regionReceivedState != null && r < regionReceivedState.Length) regionReceivedState[r] = true;
 
-        float t = weightedTemp[r] / totalVol[r];
-        float et = weightedEnclosingTemp[r] / totalShellWeight[r];
-        float it = weightedInternalMassTemp[r] / totalInternalWeight[r];
+        float t = SolarWeb.Pneuma.MathA.AtmosphereCalc.TemperatureFromSpecificEnergyK(weightedTemp[r] / totalVol[r]);
+        float et = SolarWeb.Pneuma.MathA.AtmosphereCalc.TemperatureFromSpecificEnergyK(weightedEnclosingTemp[r] / totalShellWeight[r]);
+        float it = SolarWeb.Pneuma.MathA.AtmosphereCalc.TemperatureFromSpecificEnergyK(weightedInternalMassTemp[r] / totalInternalWeight[r]);
 
         newGrid.RegionPhysicsBuffer.TemperatureK[r] = t;
         newGrid.RegionPhysicsBuffer.PreviousTemperatureK[r] = t;
