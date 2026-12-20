@@ -17,7 +17,9 @@ namespace SolarWeb.Pneuma.Simulation
 
     public JobHandle DoComputeDanger(JobHandle dependency = default, bool updateBiological = true)
     {
-      if (manager.Metabolism.Batches.Count == 0) return dependency;
+      // No early-out when no metabolism batch exists: the physical hazards (explosion risk, radiation,
+      // corrosion) act on buildings too, and a map with nobody breathing on it still corrodes. With zero
+      // batches the jobs only fill PhysicalHazardLevels; their per-batch loops run zero times.
 
       // Reset cell-level danger buffers before sync to prevent stale values from inactive cells persisting.
       manager.Metabolism.ClearCellDangerBuffers();
