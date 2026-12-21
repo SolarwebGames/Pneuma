@@ -114,6 +114,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> EnclosingThermalConductance;
     [ReadOnly] public NativeArray<float> InternalMassThermalConductance;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<float> MixtureThermalConductivity;
     [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;

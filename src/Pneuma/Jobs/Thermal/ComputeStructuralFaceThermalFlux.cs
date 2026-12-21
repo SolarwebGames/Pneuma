@@ -21,6 +21,8 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<float> MixtureThermalConductivity;
+    private float ThermalK(int region) => MixtureThermalConductivity.IsCreated ? MixtureThermalConductivity[region] : 0f;
     /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
     [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
     private float CondensedJK(int region) => CondensedHeatCapacity.IsCreated ? CondensedHeatCapacity[region] : 0f;
@@ -72,7 +74,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       if (conductance > 0f)
       {
         if (vessel)
-          conductance *= ThermalMath.FilmGasFactor(RegionPressureKpa[iB], MixtureMolarCp[iB]);
+          conductance *= ThermalMath.FilmGasFactor(RegionPressureKpa[iB], MixtureMolarCp[iB], ThermalK(iB));
         else if (aIsSentinel || bIsSentinel)
           conductance = ThermalMath.OutdoorBoundaryConductance(
               conductance, area, RegionPressureKpa[SentinelRegionIndex], faceType);

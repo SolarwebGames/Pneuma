@@ -20,6 +20,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> TemperatureK;
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
+    [ReadOnly] public NativeArray<float> MixtureThermalConductivity;
 
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;

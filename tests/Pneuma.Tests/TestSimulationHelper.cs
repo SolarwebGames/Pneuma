@@ -46,7 +46,8 @@ namespace SolarWeb.Pneuma.Tests
                     Properties = new GasProperties
                     {
                         MolarMass = 28.014f,
-                        CollisionDiameterAngstroms = 3.64f,
+                        CollisionDiameterAngstroms = 3.798f,
+                        LJWellDepth_K = 71.4f,
                         DiffusionConstant = 1.0f,
                         MolarHeatCapacityCp = 29.1f,
                         MolarHeatCapacityCv = 20.8f
@@ -60,7 +61,8 @@ namespace SolarWeb.Pneuma.Tests
                     Properties = new GasProperties
                     {
                         MolarMass = 31.999f,
-                        CollisionDiameterAngstroms = 3.46f,
+                        CollisionDiameterAngstroms = 3.467f,
+                        LJWellDepth_K = 106.7f,
                         DiffusionConstant = 1.0f,
                         MolarHeatCapacityCp = 29.4f,
                         MolarHeatCapacityCv = 21.1f

@@ -31,6 +31,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [ReadOnly] public NativeArray<float> InternalMassTemperatureK;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityAtConstantPressure;
     [ReadOnly] public NativeArray<float> MolarHeatCapacityAtConstantVolume;
+    [ReadOnly] public NativeArray<float> GasThermalConductivity;
     [ReadOnly] public NativeArray<bool> IsBurning;
     [ReadOnly] public NativeArray<long> LiquidUMoles;                // GasCount * RegionStride
     [ReadOnly] public NativeArray<long> SolidUMoles;                 // GasCount * RegionStride
@@ -58,6 +59,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<float> RegionInvVolConst;
     [NativeDisableParallelForRestriction] public NativeArray<float> RegionTFactor;
     [NativeDisableParallelForRestriction] public NativeArray<float> MixtureMolarCp;
+    [NativeDisableParallelForRestriction] public NativeArray<float> MixtureThermalConductivity;
     [NativeDisableParallelForRestriction] public NativeArray<float> CondensedHeatCapacity;
     [NativeDisableParallelForRestriction] public NativeArray<float> LiquidVolumeM3;
     [NativeDisableParallelForRestriction] public NativeArray<float> SolidVolumeM3;
@@ -87,9 +89,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       float* tMass = stackalloc float[MaxBatch];
       float* tCp = stackalloc float[MaxBatch];
       float* tCv = stackalloc float[MaxBatch];
+      float* tK = stackalloc float[MaxBatch];
       float* invTotal = stackalloc float[MaxBatch];
 
-      for (int j = 0; j < count; j++) { tUMoles[j] = 0; tMass[j] = 0f; tCp[j] = 0f; tCv[j] = 0f; }
+      for (int j = 0; j < count; j++) { tUMoles[j] = 0; tMass[j] = 0f; tCp[j] = 0f; tCv[j] = 0f; tK[j] = 0f; }
 
       // Pass 1: accumulate totals — gas-outer, region-inner for sequential uMoles reads.
       for (int g = 0; g < GasCount; g++)
@@ -160,14 +163,26 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       if (SolidVolumeM3.IsCreated)
         for (int j = 0; j < count; j++) SolidVolumeM3[startIndex + j] = tSolVol[j];
 
-      // Pass 2: molar fractions + Cp/Cv — uMoles is hot in L1 from pass 1.
+      // Pass 2: molar fractions + Cp/Cv/k — uMoles is hot in L1 from pass 1.
+      bool haveK = GasThermalConductivity.IsCreated && MixtureThermalConductivity.IsCreated;
       for (int g = 0; g < GasCount; g++)
       {
         int rowBase = g * RegionStride + startIndex;
-        FluxKernels.MolarFractionsAndHeat(uMolesPtr + rowBase, fractionsPtr + rowBase, invTotal,
-                                          tCp, tCv,
-                                          MolarHeatCapacityAtConstantPressure[g],
-                                          MolarHeatCapacityAtConstantVolume[g], count);
+        if (haveK)
+        {
+          FluxKernels.MolarFractionsHeatAndConductivity(uMolesPtr + rowBase, fractionsPtr + rowBase, invTotal,
+                                                        tCp, tCv, tK,
+                                                        MolarHeatCapacityAtConstantPressure[g],
+                                                        MolarHeatCapacityAtConstantVolume[g],
+                                                        GasThermalConductivity[g], count);
+        }
+        else
+        {
+          FluxKernels.MolarFractionsAndHeat(uMolesPtr + rowBase, fractionsPtr + rowBase, invTotal,
+                                            tCp, tCv,
+                                            MolarHeatCapacityAtConstantPressure[g],
+                                            MolarHeatCapacityAtConstantVolume[g], count);
+        }
       }
 
       const float Rf = 8.314462618f;
@@ -242,6 +257,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         RegionTFactor[simIdx] = math.pow(tRatio, 0.75f);
         RegionInvVolConst[simIdx] = volume > 0.001f ? (AtmosphereConstants.Rf / gasVolume) : 0f;
         MixtureMolarCp[simIdx] = tCp[j];
+        if (haveK) MixtureThermalConductivity[simIdx] = tK[j];
       }
     }
   }

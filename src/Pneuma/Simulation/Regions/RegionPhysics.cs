@@ -32,6 +32,7 @@ namespace SolarWeb.Pneuma.Simulation
         InternalMassTemperatureK = State.RegionPhysicsBuffer.InternalMassTemperatureK,
         MolarHeatCapacityAtConstantPressure = manager.GasRegistry.GasData.MolarHeatCapacityCp,
         MolarHeatCapacityAtConstantVolume = manager.GasRegistry.GasData.MolarHeatCapacityCv,
+        GasThermalConductivity = manager.GasRegistry.GasData.ThermalConductivity_WmK,
         AmbientTemp = State.AmbientEnvironment.TemperatureK,
         IsBurning = State.RegionStates.IsBurning,
         LiquidUMoles = State.LiquidComposition.uMoles,
@@ -60,6 +61,7 @@ namespace SolarWeb.Pneuma.Simulation
         RegionInvVolConst = State.RegionPhysicsBuffer.InvVolConst,
         RegionTFactor = State.RegionPhysicsBuffer.TFactor,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        MixtureThermalConductivity = State.RegionPhysicsBuffer.MixtureThermalConductivity,
         CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         MolarFractions = State.RegionPhysicsBuffer.MolarFractions,
 

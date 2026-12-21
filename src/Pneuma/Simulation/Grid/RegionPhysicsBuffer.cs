@@ -14,6 +14,7 @@ public class RegionPhysicsBuffer : IDisposable
   public NativeArray<float> InvVolConst;
   public NativeArray<float> TFactor;
   public NativeArray<float> MixtureMolarCp;
+  public NativeArray<float> MixtureThermalConductivity;
 
   /// <summary>
   /// Heat capacity (J/K) of the liquid and solid a region holds. They share the gas node's
@@ -79,6 +80,11 @@ public class RegionPhysicsBuffer : IDisposable
   /// </summary>
   public NativeArray<float> OperativeTemperatureK;
 
+  /// <summary>
+  /// Derived per-region cell-averaged fan airspeed (m/s), populated by FanJetFieldManager.
+  /// Scales forced-convection surface films and operative temperature convective share.
+  /// </summary>
+
   // Advective heat terms, split out per region so the heat budget can attribute a tick instead of
   // lumping everything transport did into one residual. All transient, J per tick, overwritten by
   // ApplyRegionAdvectiveThermal / ApplyDynamicAdvectiveThermal each tick they touch a region.
@@ -131,6 +137,7 @@ public class RegionPhysicsBuffer : IDisposable
     TFactor.Resize(stride);
     MixtureMolarCp.Resize(stride);
     CondensedHeatCapacity.Resize(stride);
+    MixtureThermalConductivity.Resize(stride);
     LiquidVolumeM3.Resize(stride);
     SolidVolumeM3.Resize(stride);
     PendingCondensedHeatJ.Resize(stride);
@@ -179,6 +186,7 @@ public class RegionPhysicsBuffer : IDisposable
     MixtureMolarCp.SafeDispose();
     CondensedHeatCapacity.SafeDispose();
     LiquidVolumeM3.SafeDispose();
+    MixtureThermalConductivity.SafeDispose();
     SolidVolumeM3.SafeDispose();
     PendingCondensedHeatJ.SafeDispose();
     GasHeatCarryJ.SafeDispose();

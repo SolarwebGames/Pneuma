@@ -71,6 +71,7 @@ namespace SolarWeb.Pneuma.Simulation
         TemperatureK = phys.TemperatureK,
         PressureKpa = State.RegionGasComposition.PressureKpa,
         MixtureMolarCp = phys.MixtureMolarCp,
+        MixtureThermalConductivity = phys.MixtureThermalConductivity,
         EnclosingTemperatureK = phys.EnclosingTemperatureK,
         EnclosingThermalCapacity = phys.EnclosingThermalCapacity,
         EnclosingThermalConductance = phys.EnclosingThermalConductance,
