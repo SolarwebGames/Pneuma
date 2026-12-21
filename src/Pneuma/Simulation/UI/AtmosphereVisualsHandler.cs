@@ -408,6 +408,9 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					CellFaceCellB = State.GridLookups.CellFaceCellB,
 
 					RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,
+					CellFanVelocity = manager.FanJetField.CellFanVelocity,
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					RegionPressureKpa = State.RegionGasComposition.PressureKpa,
 
 					OutVel = flowVelA,
 					OutColorWeighted = flowColorA,

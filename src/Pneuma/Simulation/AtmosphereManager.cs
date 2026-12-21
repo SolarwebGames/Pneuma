@@ -98,6 +98,7 @@ namespace SolarWeb.Pneuma.Simulation
 		public PlantAtmosphereSimulator PlantSimulator { get; private set; } = null!;
 		public AtmosphereStateExporter StateExporter { get; private set; } = null!;
 		public SolarWeb.Pneuma.Simulation.Environment.WindMapManager WindMap { get; private set; } = null!;
+		public SolarWeb.Pneuma.Simulation.Environment.FanJetFieldManager FanJetField { get; private set; } = null!;
 		public SolarWeb.Pneuma.Simulation.UI.AtmosphereVisualsHandler Visuals { get; private set; } = null!;
 
 		public AtmosphereManager(AtmosphereGrid state)
@@ -135,6 +136,8 @@ namespace SolarWeb.Pneuma.Simulation
 			StateExporter = new AtmosphereStateExporter(this);
 			WindMap = new SolarWeb.Pneuma.Simulation.Environment.WindMapManager(this);
 			WindMap.Initialize();
+			FanJetField = new SolarWeb.Pneuma.Simulation.Environment.FanJetFieldManager(this);
+			FanJetField.Initialize();
 		}
 
 		public void Initialize(List<AtomDefinition> atoms, List<GasDefinition> gases)
@@ -552,6 +555,12 @@ namespace SolarWeb.Pneuma.Simulation
 			handle = RegionPhysics.DoSync(handle);
 			handle = Complete_RegionSync(handle);
 			Logging.TickProfiler.End(Logging.TickStage.RegionSync, stageStart);
+
+			// Fan jet field reads fresh PressureKpa from RegionSync (for vacuum attenuation) and
+			// populates FaceFanVelocityNormal / FaceFanSpeed / MeanAirSpeedMS before face precompute.
+			Trace("FanJetField");
+			handle = FanJetField.UpdateFanField(handle);
+			handle = CompleteIfNeeded(handle);
 			stageStart = Logging.TickProfiler.Begin();
 			Trace("GatherActiveRegions");
 			handle = RegionPhysics.DoGatherActiveRegions(handle);
@@ -1246,6 +1255,7 @@ namespace SolarWeb.Pneuma.Simulation
 			State.Dispose();
 			GasRegistry.Dispose();
 			WindMap.Dispose();
+			FanJetField.Dispose();
 			PlantSimulator.Dispose();
 			RegionDiffusion?.Dispose();
 			if (DirtyFaceIndices.IsCreated) DirtyFaceIndices.Dispose();

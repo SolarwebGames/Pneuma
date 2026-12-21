@@ -75,13 +75,19 @@ namespace SolarWeb.Pneuma.Simulation.Environment
       DirtyFaces = new NativeList<int>(faceCount, Allocator.Persistent);
       isFaceDirty = new NativeArray<byte>(faceCount, Allocator.Persistent);
       facesRefresh = true;
+      manager.FanJetField?.OnGridRebuilt();
       return true;
     }
 
-    public void MarkDirty() => fullRefresh = true;
+    public void MarkDirty()
+    {
+      fullRefresh = true;
+      manager.FanJetField?.MarkDirty();
+    }
 
     public void MarkDirty(int worldIdx)
     {
+      manager.FanJetField?.MarkDirty();
       if (fullRefresh) return;
       int width = manager.State.MapWidth;
       int height = manager.State.MapHeight;

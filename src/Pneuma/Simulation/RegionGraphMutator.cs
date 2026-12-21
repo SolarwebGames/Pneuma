@@ -651,6 +651,8 @@ namespace SolarWeb.Pneuma.Simulation
           State.DynamicFaces.RegulatorMode.Add(0);
           State.DynamicFaces.WindExposureX.Add(0f);
           State.DynamicFaces.WindExposureZ.Add(0f);
+          State.DynamicFaces.FanVelocityNormal.Add(0f);
+          State.DynamicFaces.FanSpeed.Add(0f);
           State.DynamicFaces.FacePressureOffsetKpa.Add(0f);
 
           facesAdded++;
@@ -795,6 +797,8 @@ namespace SolarWeb.Pneuma.Simulation
           State.DynamicFaces.RegulatorMode.Add(0);
             State.DynamicFaces.WindExposureX.Add(0f);
             State.DynamicFaces.WindExposureZ.Add(0f);
+            State.DynamicFaces.FanVelocityNormal.Add(0f);
+            State.DynamicFaces.FanSpeed.Add(0f);
             State.DynamicFaces.FacePressureOffsetKpa.Add(0f);
 
             facesAdded++;
@@ -1273,6 +1277,8 @@ namespace SolarWeb.Pneuma.Simulation
       var phys = State.RegionPhysicsBuffer;
       if (phys.MixtureMolarCp.IsCreated && donorRegIdx >= 0 && donorRegIdx < phys.MixtureMolarCp.Length)
         phys.MixtureMolarCp[dynRegIdx] = phys.MixtureMolarCp[donorRegIdx];
+      if (phys.MixtureThermalConductivity.IsCreated && donorRegIdx >= 0 && donorRegIdx < phys.MixtureThermalConductivity.Length)
+        phys.MixtureThermalConductivity[dynRegIdx] = phys.MixtureThermalConductivity[donorRegIdx];
     }
 
     private void MoveCondensed(int src, int dst, double frac)
@@ -1531,6 +1537,8 @@ namespace SolarWeb.Pneuma.Simulation
           State.DynamicFaces.RegulatorMode[ni] = State.DynamicFaces.RegulatorMode[k];
           State.DynamicFaces.WindExposureX[ni] = 0f;
           State.DynamicFaces.WindExposureZ[ni] = 0f;
+          State.DynamicFaces.FanVelocityNormal[ni] = 0f;
+          State.DynamicFaces.FanSpeed[ni] = 0f;
           State.DynamicFaces.FacePressureOffsetKpa[ni] = State.DynamicFaces.FacePressureOffsetKpa[k];
           return;
         }

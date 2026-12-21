@@ -115,6 +115,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> InternalMassThermalConductance;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     [ReadOnly] public NativeArray<float> MixtureThermalConductivity;
+    [ReadOnly] public NativeArray<float> MeanAirSpeedMS;
     [ReadOnly] public NativeArray<float> CondensedHeatCapacity;
     [ReadOnly] public NativeArray<long> TotalUMoles;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
@@ -146,7 +147,10 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       }
 
       float gasTemp = TemperatureK[rIdx];
-      float film = ThermalMath.FilmGasFactor(PressureKpa[rIdx], MixtureMolarCp[rIdx]);
+      float thermalK = MixtureThermalConductivity.IsCreated ? MixtureThermalConductivity[rIdx] : 0f;
+      float airSpeed = MeanAirSpeedMS.IsCreated ? MeanAirSpeedMS[rIdx] : 0f;
+      float film = ThermalMath.FilmGasFactor(PressureKpa[rIdx], MixtureMolarCp[rIdx], thermalK)
+                 * ThermalMath.ForcedConvectionFilmMultiplier(airSpeed);
       // Wall films run on the game-day clock (PhysicalSecondsPerSimSecond), like the pumps that move
       // the gas: a slow pumpdown chilled room air ~90 K below its walls because gas left 86x faster
       // than the walls could warm what stayed, freezing Ketha ammonia out of the air. ApplyPair clamps

@@ -77,6 +77,10 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<float> FacePortDepthB;
     public NativeArray<float> FaceWindExposureX;
     public NativeArray<float> FaceWindExposureZ;
+    /// <summary>Fan-jet air velocity normal to the face (m/s, signed along FaceDirection).</summary>
+    public NativeArray<float> FaceFanVelocityNormal;
+    /// <summary>Fan-jet air speed magnitude across the face (m/s), drives turbulent entrainment.</summary>
+    public NativeArray<float> FaceFanSpeed;
     public NativeArray<int3> FaceDirection;
     public NativeArray<float> FaceMaxPressureDeltaKpa;
 
@@ -137,6 +141,8 @@ namespace SolarWeb.Pneuma.Grid
       FaceMaxPressureDeltaKpa.Resize(faceStride);
       FaceWindExposureX.Resize(faceStride);
       FaceWindExposureZ.Resize(faceStride);
+      FaceFanVelocityNormal.Resize(faceStride);
+      FaceFanSpeed.Resize(faceStride);
       FaceDirection.Resize(faceStride);
       FacePressureOffsetKpa.Resize(faceStride);
       FaceTFactor.Resize(faceStride);
@@ -190,6 +196,8 @@ namespace SolarWeb.Pneuma.Grid
       FaceMaxPressureDeltaKpa.SafeDispose();
       FaceWindExposureX.SafeDispose();
       FaceWindExposureZ.SafeDispose();
+      FaceFanVelocityNormal.SafeDispose();
+      FaceFanSpeed.SafeDispose();
       FaceDirection.SafeDispose();
       FacePressureOffsetKpa.SafeDispose();
       FaceTFactor.SafeDispose();

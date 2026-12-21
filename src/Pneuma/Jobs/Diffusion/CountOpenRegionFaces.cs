@@ -42,6 +42,12 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
     [ReadOnly] public NativeArray<float> FacePortDepthA;
     [ReadOnly] public NativeArray<float> FacePortDepthB;
     [ReadOnly] public NativeArray<float> PressureKpa;
+    /// <summary>Optional fan-jet normal velocity (m/s, signed A→B) for multi-region corridor throughflow credit.</summary>
+    [ReadOnly] public NativeArray<float> FaceFanVelocityNormal;
+    [ReadOnly] public NativeArray<float> FaceSurfaceArea;
+    [ReadOnly] public NativeArray<long> TotalUMoles;
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+    public int SentinelRegionIndex;
 
     [WriteOnly] public NativeArray<int> RegionOpenFaceCounts;
     [WriteOnly] public NativeArray<float> RegionPumpedInflowPerOutflowFace;
@@ -68,6 +74,45 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
         int f = RegionFaceIndices[offset + i];
         float pump = FaceActivePumpRate[f];
         if (FaceGasPermeability[f] > OpenPermeability || pump != 0f) open++;
+
+        if (trackPumped && pump == 0f && FaceFlowDirection[f] == 0 && FaceFanVelocityNormal.IsCreated
+            && FaceSurfaceArea.IsCreated && TotalUMoles.IsCreated && RegionVolumes.IsCreated)
+        {
+          float fanVel = FaceFanVelocityNormal[f];
+          float perm = FaceGasPermeability[f];
+          if (fanVel != 0f && perm > OpenPermeability)
+          {
+            float area = FaceSurfaceArea[f];
+            float openness = SolarWeb.Pneuma.MathA.ThermalMath.CalculateFaceOpenness(perm, area);
+            if (openness > 0f)
+            {
+              int iA = FaceRegionA[f];
+              int iB = FaceRegionB[f];
+              int src = fanVel > 0f ? iA : iB;
+              float srcVol = (src == SentinelRegionIndex || src < 0 || src >= RegionVolumes.Length)
+                ? 2.5f
+                : RegionVolumes[src];
+              float srcDensityUMolM3 = (srcVol > 1e-6f && src >= 0 && src < TotalUMoles.Length)
+                ? (float)TotalUMoles[src] / srcVol
+                : 0f;
+              float fanUMolPerS = math.abs(fanVel) * area * openness * srcDensityUMolM3;
+              if (fanUMolPerS > 0f)
+              {
+                bool pushingIntoMe = (iA == region && fanVel < 0f) || (iB == region && fanVel > 0f);
+                if (pushingIntoMe)
+                {
+                  pumpedInFaces++;
+                  pumpedInUMolPerS += fanUMolPerS;
+                }
+                else
+                {
+                  pumpedOutFaces++;
+                  pumpedOutUMolPerS += fanUMolPerS;
+                }
+              }
+            }
+          }
+        }
 
         if (trackPumped && pump > 0f)
         {

@@ -517,18 +517,27 @@ namespace SolarWeb.Pneuma.MathA
     /// <summary>Reference molar heat capacity of standard air (J/(mol*K)), used to normalize gas-property film scaling.</summary>
     public const float StandardAirMolarCp = 29.1f;
 
+    /// <summary>Reference thermal conductivity of standard dry air at 273.15 K (W/(m*K)) matching GasPhysicsAnalyzer's Eucken formula.</summary>
+    public const float StandardAirThermalConductivity = 0.0234f;
+
     /// <summary>
-    /// Surface-film scaling factor taking both gas pressure and the gas mixture's thermal properties
-    /// (molar heat capacity relative to air) into account. Returns the exact same value as
-    /// <see cref="FilmPressureFactor"/> for standard air, while scaling up for high-Cp coolants
-    /// (e.g. CO2, CH4, H2O vapor, SF6) and down for monatomic gases (e.g. Ar, He).
+    /// Surface-film scaling factor taking gas pressure, molar heat capacity, and thermal conductivity
+    /// into account. Returns the exact same value as <see cref="FilmPressureFactor"/> for standard air.
+    /// When <paramref name="mixtureThermalConductivity"/> is provided (&gt; 0), uses laminar/natural
+    /// boundary-layer scaling h ~ k^(3/4) * Cp^(1/4), making helium ~3.5x better than air as a
+    /// coolant while argon/krypton/xenon act as thermal-break insulators (~0.69x / ~0.43x / ~0.29x).
     /// </summary>
-    public static float FilmGasFactor(float pressureKpa, float mixtureMolarCp)
+    public static float FilmGasFactor(float pressureKpa, float mixtureMolarCp, float mixtureThermalConductivity = 0f)
     {
       float pFactor = FilmPressureFactor(pressureKpa);
       if (pFactor <= 0f) return 0f;
       float cpRatio = mixtureMolarCp > 0f ? math.clamp(mixtureMolarCp / StandardAirMolarCp, 0.25f, 4f) : 1f;
-      return pFactor * cpRatio;
+      if (mixtureThermalConductivity <= 0f)
+        return pFactor * cpRatio;
+
+      float kRatio = math.clamp(mixtureThermalConductivity / StandardAirThermalConductivity, 0.05f, 12f);
+      float propFactor = math.clamp(math.pow(kRatio, 0.75f) * math.pow(cpRatio, 0.25f), 0.15f, 6f);
+      return pFactor * propFactor;
     }
 
     /// <summary>
@@ -538,14 +547,30 @@ namespace SolarWeb.Pneuma.MathA
     public const float RadiativeFilmCoefficientWm2K = 5f;
 
     /// <summary>
+    /// ASHRAE / ISO 7730 forced-convection film multiplier for moving air at <paramref name="airSpeedMS"/>:
+    /// sqrt(h_0^2 + (12.1 * sqrt(v))^2) / h_0. Returns 1.0 in still air (v == 0).
+    /// </summary>
+    public static float ForcedConvectionFilmMultiplier(float airSpeedMS)
+    {
+      float v = math.max(0f, airSpeedMS);
+      if (v <= 1e-4f) return 1f;
+      float hForced = 12.1f * math.sqrt(v);
+      float hTotal = math.sqrt(IndoorFilmCoefficientWm2K * IndoorFilmCoefficientWm2K + hForced * hForced);
+      return hTotal / IndoorFilmCoefficientWm2K;
+    }
+
+    /// <summary>
     /// Fraction of an object's heat exchange with a room carried by its air rather than radiated to
     /// the room's surfaces: h_c / (h_c + h_r). About one half at one atmosphere, falling to zero in
     /// vacuum as the convective film does. It decides both where heat released in a room goes and how
     /// much the air counts toward the temperature an object there feels.
     /// </summary>
-    public static float ConvectiveShare(float pressureKpa, float mixtureMolarCp)
+    public static float ConvectiveShare(float pressureKpa, float mixtureMolarCp, float mixtureThermalConductivity = 0f,
+                                        float airSpeedMS = 0f)
     {
-      float hc = IndoorFilmCoefficientWm2K * FilmGasFactor(pressureKpa, mixtureMolarCp);
+      float hc = IndoorFilmCoefficientWm2K
+               * ForcedConvectionFilmMultiplier(airSpeedMS)
+               * FilmGasFactor(pressureKpa, mixtureMolarCp, mixtureThermalConductivity);
       return hc / (hc + RadiativeFilmCoefficientWm2K);
     }
 
@@ -569,10 +594,11 @@ namespace SolarWeb.Pneuma.MathA
     /// temperature, so a few residual moles flashed hot read as nothing; with no surfaces it is the air.
     /// Devices that measure or control the air itself read the gas temperature instead.
     /// </summary>
-    public static float OperativeTemperatureK(float gasK, float pressureKpa, float mixtureMolarCp, float meanRadiantK)
+    public static float OperativeTemperatureK(float gasK, float pressureKpa, float mixtureMolarCp, float meanRadiantK,
+                                              float mixtureThermalConductivity = 0f, float airSpeedMS = 0f)
     {
       if (float.IsNaN(meanRadiantK)) return gasK;
-      float w = ConvectiveShare(pressureKpa, mixtureMolarCp);
+      float w = ConvectiveShare(pressureKpa, mixtureMolarCp, mixtureThermalConductivity, airSpeedMS);
       return w * gasK + (1f - w) * meanRadiantK;
     }
 

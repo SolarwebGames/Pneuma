@@ -252,6 +252,51 @@ namespace SolarWeb.Pneuma.Simd
     }
 
     /// <summary>
+    /// Pass 2 of <see cref="Jobs.Diffusion.SyncAndPrecomputeRegions"/>, for one gas row: write the
+    /// molar fraction and accumulate the mixture's heat capacities and thermal conductivity.
+    ///
+    /// Same shape and bit-identity guarantees as <see cref="MolarFractionsAndHeat"/>.
+    /// </summary>
+    public static void MolarFractionsHeatAndConductivity(long* row, float* fracRow, float* invTotal,
+                                                         float* tCp, float* tCv, float* tK,
+                                                         float cp, float cv, float k, int count)
+    {
+      int j = 0;
+
+      if (UseVector && HardwareAccelerated && MixedWidthOk)
+      {
+        int wL = Vector<long>.Count;
+        int wF = Vector<float>.Count;
+        var vcp = new Vector<float>(cp);
+        var vcv = new Vector<float>(cv);
+        var vk = new Vector<float>(k);
+
+        for (; j <= count - wF; j += wF)
+        {
+          Vector<long> m0 = Vector.LoadUnsafe(ref *(row + j));
+          Vector<long> m1 = Vector.LoadUnsafe(ref *(row + j + wL));
+          Vector<float> mf = Vector.Narrow(Vector.ConvertToDouble(m0), Vector.ConvertToDouble(m1));
+
+          Vector<float> frac = mf * Vector.LoadUnsafe(ref *(invTotal + j));
+          frac.StoreUnsafe(ref *(fracRow + j));
+
+          (Vector.LoadUnsafe(ref *(tCp + j)) + frac * vcp).StoreUnsafe(ref *(tCp + j));
+          (Vector.LoadUnsafe(ref *(tCv + j)) + frac * vcv).StoreUnsafe(ref *(tCv + j));
+          (Vector.LoadUnsafe(ref *(tK + j)) + frac * vk).StoreUnsafe(ref *(tK + j));
+        }
+      }
+
+      for (; j < count; j++)
+      {
+        float frac = row[j] * invTotal[j];
+        fracRow[j] = frac;
+        tCp[j] += frac * cp;
+        tCv[j] += frac * cv;
+        tK[j] += frac * k;
+      }
+    }
+
+    /// <summary>
     /// One gas row of <see cref="Jobs.Diffusion.AccumulateRegionDiffusionFlux"/>: rounds per-face
     /// float flux to micromoles (round-to-nearest-even) and scatters non-zero deltas to the two
     /// endpoint regions, returning the net open-boundary flux for this gas.

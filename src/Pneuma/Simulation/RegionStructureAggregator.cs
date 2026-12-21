@@ -28,12 +28,12 @@ namespace SolarWeb.Pneuma.Simulation
       ThermalMath.UsesShellNode(enclosingThermalCapacity, isAirSideOfVessel);
 
     /// <summary>Share of a room object's heat exchange carried by the air. See ThermalMath.ConvectiveShare.</summary>
-    public static float ConvectiveShare(float pressureKpa, float mixtureMolarCp) =>
-      ThermalMath.ConvectiveShare(pressureKpa, mixtureMolarCp);
+    public static float ConvectiveShare(float pressureKpa, float mixtureMolarCp, float mixtureThermalConductivity = 0f) =>
+      ThermalMath.ConvectiveShare(pressureKpa, mixtureMolarCp, mixtureThermalConductivity);
 
     /// <summary>Film-pressure factor of a region's gas. See ThermalMath.FilmGasFactor.</summary>
-    public static float FilmGasFactor(float pressureKpa, float mixtureMolarCp) =>
-      ThermalMath.FilmGasFactor(pressureKpa, mixtureMolarCp);
+    public static float FilmGasFactor(float pressureKpa, float mixtureMolarCp, float mixtureThermalConductivity = 0f) =>
+      ThermalMath.FilmGasFactor(pressureKpa, mixtureMolarCp, mixtureThermalConductivity);
 
     /// <summary>Physical seconds per simulated second for watt-based heat flow. See ThermalMath.PhysicalSecondsPerSimSecond.</summary>
     public const float PhysicalSecondsPerSimSecond = ThermalMath.PhysicalSecondsPerSimSecond;
@@ -51,7 +51,9 @@ namespace SolarWeb.Pneuma.Simulation
       float mrt = ThermalMath.MeanRadiantTemperatureK(
           p.EnclosingTemperatureK[region], p.EnclosingThermalCapacity[region], p.EnclosingThermalConductance[region],
           p.InternalMassTemperatureK[region], p.InternalMassThermalCapacity[region], p.InternalMassThermalConductance[region]);
-      return ThermalMath.OperativeTemperatureK(gasK, grid.RegionGasComposition.PressureKpa[region], p.MixtureMolarCp[region], mrt);
+      float k = p.MixtureThermalConductivity.IsCreated ? p.MixtureThermalConductivity[region] : 0f;
+      float airSpeed = p.MeanAirSpeedMS.IsCreated ? p.MeanAirSpeedMS[region] : 0f;
+      return ThermalMath.OperativeTemperatureK(gasK, grid.RegionGasComposition.PressureKpa[region], p.MixtureMolarCp[region], mrt, k, airSpeed);
     }
 
     /// <summary>Sky with no planet in view, K. See SkyRadiation.</summary>

@@ -63,6 +63,9 @@ namespace SolarWeb.Pneuma.Simulation
 
         FaceWindExposureX = State.DynamicFaces.WindExposureX.AsArray(),
         FaceWindExposureZ = State.DynamicFaces.WindExposureZ.AsArray(),
+        FaceFanVelocityNormal = State.DynamicFaces.FanVelocityNormal.AsArray(),
+        FaceFanSpeed = State.DynamicFaces.FanSpeed.AsArray(),
+        AverageMolarMass = State.RegionPhysicsBuffer.AverageMolarMass,
         WindVelocity = manager.WindVelocity,
 
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
@@ -190,6 +193,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceSurfaceArea = State.DynamicFaces.SurfaceArea.AsArray(),
         FaceActivePumpRate = State.DynamicFaces.ActivePumpRate.AsArray(),
         FaceFlowDirection = State.DynamicFaces.FlowDirection.AsArray(),
+        FaceFanSpeed = State.DynamicFaces.FanSpeed.AsArray(),
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
         CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
@@ -235,6 +239,7 @@ namespace SolarWeb.Pneuma.Simulation
         EnclosingTemperatureK = State.RegionPhysicsBuffer.EnclosingTemperatureK,
         EnclosingThermalCapacity = State.RegionPhysicsBuffer.EnclosingThermalCapacity,
         MixtureMolarCp = State.RegionPhysicsBuffer.MixtureMolarCp,
+        MixtureThermalConductivity = State.RegionPhysicsBuffer.MixtureThermalConductivity,
         CondensedHeatCapacity = State.RegionPhysicsBuffer.CondensedHeatCapacity,
         TotalUMoles = State.RegionGasComposition.TotalUMoles,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,

@@ -26,6 +26,8 @@ namespace SolarWeb.Pneuma.Grid
     public NativeList<byte> RegulatorMode;
     public NativeList<float> WindExposureX;
     public NativeList<float> WindExposureZ;
+    public NativeList<float> FanVelocityNormal;
+    public NativeList<float> FanSpeed;
     public NativeList<float> FacePressureOffsetKpa;
 
     public NativeList<float> GasFlux;
@@ -64,6 +66,8 @@ namespace SolarWeb.Pneuma.Grid
       RegulatorMode = new NativeList<byte>(initialCapacity, Allocator.Persistent);
       WindExposureX = new NativeList<float>(initialCapacity, Allocator.Persistent);
       WindExposureZ = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      FanVelocityNormal = new NativeList<float>(initialCapacity, Allocator.Persistent);
+      FanSpeed = new NativeList<float>(initialCapacity, Allocator.Persistent);
       FacePressureOffsetKpa = new NativeList<float>(initialCapacity, Allocator.Persistent);
 
       GasFlux = new NativeList<float>(initialCapacity * gasCount, Allocator.Persistent);
@@ -115,6 +119,8 @@ namespace SolarWeb.Pneuma.Grid
       Accumulate(RegulatorMode.Length, ref minLen, ref maxLen);
       Accumulate(WindExposureX.Length, ref minLen, ref maxLen);
       Accumulate(WindExposureZ.Length, ref minLen, ref maxLen);
+      Accumulate(FanVelocityNormal.Length, ref minLen, ref maxLen);
+      Accumulate(FanSpeed.Length, ref minLen, ref maxLen);
       Accumulate(FacePressureOffsetKpa.Length, ref minLen, ref maxLen);
 
       if (minLen == maxLen) return 0;
@@ -141,6 +147,8 @@ namespace SolarWeb.Pneuma.Grid
       if (RegulatorMode.Length > minLen) RegulatorMode.Resize(minLen, opt);
       if (WindExposureX.Length > minLen) WindExposureX.Resize(minLen, opt);
       if (WindExposureZ.Length > minLen) WindExposureZ.Resize(minLen, opt);
+      if (FanVelocityNormal.Length > minLen) FanVelocityNormal.Resize(minLen, opt);
+      if (FanSpeed.Length > minLen) FanSpeed.Resize(minLen, opt);
       if (FacePressureOffsetKpa.Length > minLen) FacePressureOffsetKpa.Resize(minLen, opt);
 
       return maxLen - minLen;
@@ -175,6 +183,8 @@ namespace SolarWeb.Pneuma.Grid
       if (RegulatorMode.IsCreated) RegulatorMode.Dispose();
       if (WindExposureX.IsCreated) WindExposureX.Dispose();
       if (WindExposureZ.IsCreated) WindExposureZ.Dispose();
+      if (FanVelocityNormal.IsCreated) FanVelocityNormal.Dispose();
+      if (FanSpeed.IsCreated) FanSpeed.Dispose();
       if (FacePressureOffsetKpa.IsCreated) FacePressureOffsetKpa.Dispose();
 
       if (GasFlux.IsCreated) GasFlux.Dispose();

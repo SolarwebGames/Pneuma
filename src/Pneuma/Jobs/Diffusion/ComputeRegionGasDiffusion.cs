@@ -81,6 +81,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
     [ReadOnly] public NativeArray<float> FaceWindExposureX;
     [ReadOnly] public NativeArray<float> FaceWindExposureZ;
+    [ReadOnly] public NativeArray<float> FaceFanVelocityNormal;
+    [ReadOnly] public NativeArray<float> FaceFanSpeed;
+    [ReadOnly] public NativeArray<float> AverageMolarMass;
     public float2 WindVelocity;
 
     [ReadOnly] public NativeArray<long> TotalUMoles;
@@ -210,7 +213,31 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         // intact wall. Per-face, so it scales every gas equally and the cancellation below holds.
         float windVel = (WindVelocity.x * FaceWindExposureX[fIdx] + WindVelocity.y * FaceWindExposureZ[fIdx])
             * perm;
-        float combinedVel = vel + windVel;
+        float fanVelMolPerS = 0f;
+        float openness = (perm > 0f)
+            ? SolarWeb.Pneuma.MathA.ThermalMath.CalculateFaceOpenness(perm, FaceSurfaceArea[fIdx])
+            : 0f;
+        if (FaceFanVelocityNormal.IsCreated && openness > 0f)
+        {
+          float fanVelNormal = FaceFanVelocityNormal[fIdx];
+          if (fanVelNormal != 0f)
+          {
+            int fanSrc = fanVelNormal > 0f ? iA : iB;
+            int fanDst = fanVelNormal > 0f ? iB : iA;
+            float fanSrcVol = (fanSrc == SentinelRegionIndex) ? SentinelCellVolume : RegionVolumes[fanSrc];
+            float molarDensity = (fanSrcVol > 1e-6f) ? ((float)TotalUMoles[fanSrc] * 1e-6f) / fanSrcVol : 0f;
+            float avgMolarMassKgMol = (AverageMolarMass.IsCreated && fanSrc < AverageMolarMass.Length)
+                ? AverageMolarMass[fanSrc] * 1e-3f
+                : 0.029f;
+            float dynHeadKpa = SolarWeb.Pneuma.MathA.FanJetMath.DynamicPressureHeadKpa(
+                math.abs(fanVelNormal), molarDensity, avgMolarMassKgMol);
+            float stallHeadKpa = math.max(0.05f, dynHeadKpa * 4f) * openness;
+            float adverseP = math.max(0f, PressureKpa[fanDst] - PressureKpa[fanSrc]);
+            float fanCurve = math.saturate((stallHeadKpa - adverseP) / (stallHeadKpa + 1e-6f));
+            fanVelMolPerS = fanVelNormal * FaceSurfaceArea[fIdx] * openness * molarDensity * fanCurve;
+          }
+        }
+        float combinedVel = vel + windVel + fanVelMolPerS;
         if (flowDir != 0)
         {
           combinedVel = math.select(math.min(0f, combinedVel), math.max(0f, combinedVel), flowDir > 0);
@@ -230,10 +257,16 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
           float hotVolume = (hot == SentinelRegionIndex) ? SentinelCellVolume : RegionVolumes[hot];
           float forced = (flowDir == 0) ? FaceActivePumpRate[fIdx] : 0f;
 
-          // Circulation scales with how open the face is, not just its area. A door at 0.002-0.01
-          // permeability would otherwise stir exactly like an open doorway.
-          float openness = SolarWeb.Pneuma.MathA.ThermalMath.CalculateFaceOpenness(
-              perm, FaceSurfaceArea[fIdx]);
+          if (FaceFanSpeed.IsCreated && flowDir == 0 && openness > 0f && hotVolume > 1e-6f)
+          {
+            float fanSpeed = FaceFanSpeed[fIdx];
+            if (fanSpeed > 0f)
+            {
+              float hotDensityUMolM3 = (float)TotalUMoles[hot] / hotVolume;
+              float fanEntrain = fanSpeed * FaceSurfaceArea[fIdx] * openness * hotDensityUMolM3 * 0.25f;
+              forced = math.max(forced, fanEntrain);
+            }
+          }
 
           exchange = SolarWeb.Pneuma.MathA.ThermalMath.CalculateConvectiveExchangeUMoles(
               TemperatureK[iA], TemperatureK[iB], FaceSurfaceArea[fIdx],

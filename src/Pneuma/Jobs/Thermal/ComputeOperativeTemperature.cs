@@ -21,6 +21,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> PressureKpa;
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     [ReadOnly] public NativeArray<float> MixtureThermalConductivity;
+    [ReadOnly] public NativeArray<float> MeanAirSpeedMS;
 
     [ReadOnly] public NativeArray<float> EnclosingTemperatureK;
     [ReadOnly] public NativeArray<float> EnclosingThermalCapacity;
@@ -46,7 +47,9 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
       float mrt = ThermalMath.MeanRadiantTemperatureK(
           EnclosingTemperatureK[r], EnclosingThermalCapacity[r], EnclosingThermalConductance[r],
           InternalMassTemperatureK[r], InternalMassThermalCapacity[r], InternalMassThermalConductance[r]);
-      OperativeTemperatureK[r] = ThermalMath.OperativeTemperatureK(gasK, PressureKpa[r], MixtureMolarCp[r], mrt);
+      float k = MixtureThermalConductivity.IsCreated ? MixtureThermalConductivity[r] : 0f;
+      float airSpeed = MeanAirSpeedMS.IsCreated ? MeanAirSpeedMS[r] : 0f;
+      OperativeTemperatureK[r] = ThermalMath.OperativeTemperatureK(gasK, PressureKpa[r], MixtureMolarCp[r], mrt, k, airSpeed);
     }
   }
 }

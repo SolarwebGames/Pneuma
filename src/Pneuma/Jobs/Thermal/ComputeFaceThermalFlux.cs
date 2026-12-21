@@ -30,6 +30,7 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
     [ReadOnly] public NativeArray<float> FaceSurfaceArea;
     [ReadOnly] public NativeArray<float> FaceActivePumpRate;
     [ReadOnly] public NativeArray<sbyte> FaceFlowDirection;
+    [ReadOnly] public NativeArray<float> FaceFanSpeed;
 
     [ReadOnly] public NativeArray<float> MixtureMolarCp;
     /// <summary>Per region, heat capacity (J/K) of the liquid and solid it holds, which share the gas node's temperature.</summary>
@@ -217,6 +218,17 @@ namespace SolarWeb.Pneuma.Jobs.Thermal
         float stirA = iA < DynamicRegionPoolStart ? RegionJetStirringUMolPerS[iA] : 0f;
         float stirB = iB < DynamicRegionPoolStart ? RegionJetStirringUMolPerS[iB] : 0f;
         forced = math.max(forced, (stirA + stirB) * JetEntrainmentFactor * openness);
+      }
+
+      if (FaceFanSpeed.IsCreated && FaceFlowDirection[fIdx] == 0 && openness > 0f && hotVolume > 1e-6f)
+      {
+        float fanSpeed = FaceFanSpeed[fIdx];
+        if (fanSpeed > 0f)
+        {
+          float hotDensityUMolM3 = (float)TotalUMoles[hot] / hotVolume;
+          float fanEntrain = fanSpeed * FaceSurfaceArea[fIdx] * openness * hotDensityUMolM3 * 0.25f;
+          forced = math.max(forced, fanEntrain);
+        }
       }
 
       float exchangeUMoles = ThermalMath.CalculateConvectiveExchangeUMoles(

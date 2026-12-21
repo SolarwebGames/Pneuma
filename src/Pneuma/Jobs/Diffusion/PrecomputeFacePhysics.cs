@@ -31,6 +31,12 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
     public int DynamicRegionPoolStart;
 
     [ReadOnly] public NativeArray<float> FacePressureOffset;
+    /// <summary>Fan-jet air velocity normal to the face (m/s, signed A→B). Optional.</summary>
+    [ReadOnly] public NativeArray<float> FaceFanVelocityNormal;
+    /// <summary>Region volumes (m³), used to compute local gas density for fan dynamic head. Optional.</summary>
+    [ReadOnly] public NativeArray<float> RegionVolumes;
+    /// <summary>Region average molar mass (g/mol), used for fan dynamic head. Optional.</summary>
+    [ReadOnly] public NativeArray<float> AverageMolarMass;
 
     public int SentinelRegionIndex;
     public float TimeStep;
@@ -175,19 +181,69 @@ namespace SolarWeb.Pneuma.Diffusion.Jobs
 
       // Pure feedforward (1.0f) cancels the upstream/downstream pump's inflow/outflow so the
       // net pressure dynamics are governed solely by the critically damped 0.5 * safeMolesToFix term.
-      float pushCredit = (!sourceIsSentinel && FaceFlowDirection[fIdx] == 0 && permeability > 0f
+      // Exclude faces carrying direct fan velocity (they already compute their own bounded fanCapacity).
+      bool isFanFace = FaceFanVelocityNormal.IsCreated && FaceFanVelocityNormal[fIdx] != 0f;
+      float pushCredit = (!sourceIsSentinel && !isFanFace && FaceFlowDirection[fIdx] == 0 && permeability > 0f
           && RegionPumpedInflowPerOutflowFace.IsCreated && sourceRegIdx < DynamicRegionPoolStart)
           ? RegionPumpedInflowPerOutflowFace[sourceRegIdx] * 1e-6f * TimeStep
           : 0f;
-      float pullCredit = (!destIsSentinel && FaceFlowDirection[fIdx] == 0 && permeability > 0f
+      float pullCredit = (!destIsSentinel && !isFanFace && FaceFlowDirection[fIdx] == 0 && permeability > 0f
           && RegionPumpedOutflowPerInflowFace.IsCreated && destRegIdx < DynamicRegionPoolStart)
           ? RegionPumpedOutflowPerInflowFace[destRegIdx] * 1e-6f * TimeStep
           : 0f;
       float throughflowCredit = math.max(pushCredit, pullCredit);
 
+      float fanCapacity = 0f;
+      if (FaceFanVelocityNormal.IsCreated && FaceFlowDirection[fIdx] == 0 && permeability > 0f)
+      {
+        float fanVelNormal = FaceFanVelocityNormal[fIdx];
+        if (fanVelNormal != 0f)
+        {
+          float openness = SolarWeb.Pneuma.MathA.ThermalMath.CalculateFaceOpenness(permeability, FaceSurfaceArea[fIdx]);
+          if (openness > 0f)
+          {
+            bool fanFwd = fanVelNormal > 0f;
+            int fanSrc = fanFwd ? iA : iB;
+            int fanDst = fanFwd ? iB : iA;
+            float fanSrcVol = (fanSrc == SentinelRegionIndex || !RegionVolumes.IsCreated)
+                ? 2.5f
+                : RegionVolumes[fanSrc];
+            float molarDensity = (fanSrcVol > 1e-6f) ? ((float)TotalUMoles[fanSrc] * 1e-6f) / fanSrcVol : 0f;
+            float avgMolarMassKgMol = (AverageMolarMass.IsCreated && fanSrc < AverageMolarMass.Length)
+                ? AverageMolarMass[fanSrc] * 1e-3f
+                : 0.029f;
+            float dynHeadKpa = SolarWeb.Pneuma.MathA.FanJetMath.DynamicPressureHeadKpa(
+                math.abs(fanVelNormal), molarDensity, avgMolarMassKgMol);
+            // Physical axial-fan static stall head: ~4x dynamic head (50 Pa domestic, ~250 Pa industrial),
+            // scaled by face openness so closed/leaky seams cannot pressurize.
+            float stallHeadKpa = math.max(0.05f, dynHeadKpa * 4f) * openness;
+            float adverseP = math.max(0f, PressureKpa[fanDst] - PressureKpa[fanSrc]);
+            float remainingHeadKpa = math.max(0f, stallHeadKpa - adverseP);
+            if (remainingHeadKpa > 0f && molarDensity > 0f)
+            {
+              float fanCurve = remainingHeadKpa / (stallHeadKpa + 1e-6f);
+              float desiredFanMol = math.abs(fanVelNormal) * FaceSurfaceArea[fIdx] * openness * molarDensity * fanCurve * TimeStep;
+              float headSafeMol = (remainingHeadKpa * 1000f / (gershgorinDenom + 1e-6f)) * 0.5f;
+              int fanDstFaces = GetFaceCount(fanDst);
+              if (fanDstFaces <= 1 || fanDst == SentinelRegionIndex)
+              {
+                fanCapacity = math.min(desiredFanMol, fanDst == SentinelRegionIndex ? desiredFanMol : headSafeMol);
+              }
+              else
+              {
+                // Open corridor/loop: credit last step's outflow through the destination's other faces
+                // so circulation ramps smoothly to steady state without overshooting stallHeadKpa.
+                float dstOutflowMol = math.max(0f, -NetInflowExcept(fanDst, fIdx)) * 1e-6f;
+                fanCapacity = math.min(desiredFanMol, headSafeMol + dstOutflowMol);
+              }
+            }
+          }
+        }
+      }
+
       // Half of the Gershgorin bound (0.5f) is critically damped with zero overshoot, plus any
-      // active pump or steady pumped through-flow on this face.
-      float destBudget = (safeMolesToFix * 0.5f) + pumpCapacity + throughflowCredit;
+      // active pump, fan jet headroom, or steady pumped through-flow on this face.
+      float destBudget = (safeMolesToFix * 0.5f) + pumpCapacity + fanCapacity + throughflowCredit;
 
       // The source-side cap stops a finite region shedding more than half its contents per face
       // per tick. Any gas actively pumped INTO sourceRegIdx on this same tick (pushCredit) can

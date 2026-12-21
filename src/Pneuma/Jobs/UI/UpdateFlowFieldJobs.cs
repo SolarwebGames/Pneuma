@@ -40,6 +40,9 @@ namespace SolarWeb.Pneuma.Jobs.UI
     [ReadOnly] public NativeArray<int> CellFaceCellB;
 
     [ReadOnly] public NativeArray<float> RegionVolumes;
+    [ReadOnly] public NativeArray<float2> CellFanVelocity;
+    [ReadOnly] public NativeArray<int> WorldToRegionIndex;
+    [ReadOnly] public NativeArray<float> RegionPressureKpa;
 
     public NativeArray<float2> OutVel;
     public NativeArray<float3> OutColorWeighted;
@@ -206,6 +209,38 @@ namespace SolarWeb.Pneuma.Jobs.UI
         int simA = CellFaceCellA[sourceEdge];
         int simB = CellFaceCellB[sourceEdge];
         SplatCellPair(simA, simB, dirI, fluxVec, absNet, col, ref minX, ref minZ, ref maxX, ref maxZ);
+      }
+
+      // 3. Direct fan-jet cell velocity splat (so streamlines visualize indoor jets even within one static region)
+      if (CellFanVelocity.IsCreated && WorldToRegionIndex.IsCreated && RegionPressureKpa.IsCreated)
+      {
+        int totalCells = math.min(CellFanVelocity.Length, OutVel.Length);
+        float3 fanColor = new float3(0.65f, 0.90f, 1.0f);
+        for (int wIdx = 0; wIdx < totalCells; wIdx++)
+        {
+          float2 fv = CellFanVelocity[wIdx];
+          float speedSq = math.lengthsq(fv);
+          if (speedSq < 0.0225f) continue; // 0.15 m/s cutoff
+          float speed = math.sqrt(speedSq);
+
+          int reg = WorldToRegionIndex[wIdx];
+          if (reg < 0 || reg >= RegionPressureKpa.Length) continue;
+          if (RegionPressureKpa[reg] < 1.0f) continue;
+
+          // Scale fan speed (m/s) into the flow-field flux visual range (~25k µmol per m/s).
+          float visualMag = speed * 25000f;
+          float2 scaledVel = fv * (visualMag / speed);
+          OutVel[wIdx] += scaledVel;
+          OutColorWeighted[wIdx] += fanColor * visualMag;
+          OutWeight[wIdx] += visualMag;
+
+          int x = wIdx % MapWidth;
+          int z = wIdx / MapWidth;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
       }
 
       if (maxX >= minX)

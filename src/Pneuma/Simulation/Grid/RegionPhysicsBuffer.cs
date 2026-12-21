@@ -84,6 +84,7 @@ public class RegionPhysicsBuffer : IDisposable
   /// Derived per-region cell-averaged fan airspeed (m/s), populated by FanJetFieldManager.
   /// Scales forced-convection surface films and operative temperature convective share.
   /// </summary>
+  public NativeArray<float> MeanAirSpeedMS;
 
   // Advective heat terms, split out per region so the heat budget can attribute a tick instead of
   // lumping everything transport did into one residual. All transient, J per tick, overwritten by
@@ -136,8 +137,8 @@ public class RegionPhysicsBuffer : IDisposable
     InvVolConst.Resize(stride);
     TFactor.Resize(stride);
     MixtureMolarCp.Resize(stride);
-    CondensedHeatCapacity.Resize(stride);
     MixtureThermalConductivity.Resize(stride);
+    CondensedHeatCapacity.Resize(stride);
     LiquidVolumeM3.Resize(stride);
     SolidVolumeM3.Resize(stride);
     PendingCondensedHeatJ.Resize(stride);
@@ -160,6 +161,7 @@ public class RegionPhysicsBuffer : IDisposable
     InternalMassThermalConductance.Resize(stride);
     InternalMassGasHeatFlux.Resize(stride);
     OperativeTemperatureK.Resize(stride);
+    MeanAirSpeedMS.Resize(stride);
 
     AdvectiveEnthalpyJoules.Resize(stride);
     FlowWorkJoules.Resize(stride);
@@ -184,9 +186,9 @@ public class RegionPhysicsBuffer : IDisposable
     InvVolConst.SafeDispose();
     TFactor.SafeDispose();
     MixtureMolarCp.SafeDispose();
+    MixtureThermalConductivity.SafeDispose();
     CondensedHeatCapacity.SafeDispose();
     LiquidVolumeM3.SafeDispose();
-    MixtureThermalConductivity.SafeDispose();
     SolidVolumeM3.SafeDispose();
     PendingCondensedHeatJ.SafeDispose();
     GasHeatCarryJ.SafeDispose();
@@ -208,6 +210,7 @@ public class RegionPhysicsBuffer : IDisposable
     InternalMassThermalConductance.SafeDispose();
     InternalMassGasHeatFlux.SafeDispose();
     OperativeTemperatureK.SafeDispose();
+    MeanAirSpeedMS.SafeDispose();
 
     AdvectiveEnthalpyJoules.SafeDispose();
     FlowWorkJoules.SafeDispose();
