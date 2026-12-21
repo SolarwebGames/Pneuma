@@ -125,6 +125,53 @@ public sealed class PlanetaryCloudEvolutionTests
     private static object[] Planets => new object[] { new object[] { "Ketha" }, new object[] { "Earth" } };
     private static ExternalEnvironment ByName(string name) => name == "Ketha" ? Ketha() : Earth();
 
+    private static PlanetarySurfaceMask BuildEarthLikeSurface()
+    {
+        var mask = new PlanetarySurfaceMask();
+        for (int iLat = 0; iLat < PlanetaryAtmosphereGrid.LatCount; iLat++)
+        {
+            float absLat = MathF.Abs(PlanetaryAtmosphereGrid.CellLatRad(iLat)) * 180f / MathF.PI;
+            for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
+            {
+                int ci = PlanetaryAtmosphereGrid.CellIndex(iLat, iLon);
+                float lon = PlanetaryAtmosphereGrid.CellLonRad(iLon);
+                if (absLat >= 66f)
+                {
+                    mask.SetCell(ci, ocean: 0.15f, dry: 0f, ice: 0.85f);
+                }
+                else
+                {
+                    // Rough continents covering ~35% of the globe with subtropical dry belts.
+                    bool continent = MathF.Sin(lon * 2f + 0.4f) + 0.4f * MathF.Cos(latRad(iLat) * 3f - lon) > 0.55f;
+                    if (!continent)
+                        mask.SetCell(ci, ocean: 1f, dry: 0f, ice: 0f);
+                    else if (absLat >= 18f && absLat <= 34f)
+                        mask.SetCell(ci, ocean: 0f, dry: 0.75f, ice: 0f);
+                    else
+                        mask.SetCell(ci, ocean: 0f, dry: 0.10f, ice: 0f);
+                }
+            }
+        }
+        return mask;
+        static float latRad(int i) => PlanetaryAtmosphereGrid.CellLatRad(i);
+    }
+
+    [Test]
+    public void EarthWithSurfaceMask_SustainsRealisticCloudCover()
+    {
+        var planet = new PlanetaryAtmosphere(Earth(), RefMol);
+        var sim = new PlanetaryWeatherSimulation(Seed) { Surface = BuildEarthLikeSurface() };
+        sim.SeedInitialSystems(planet);
+        Advance(sim, planet, 10.0);
+        var (mean, std) = MeanStd(Clouds(sim));
+        TestContext.Out.WriteLine($"Earth (surface mask, day 10): cloud mean {mean:F3} std {std:F3}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(std, Is.GreaterThan(0.15), "cloud field must retain clear gaps and dense bands");
+            Assert.That(mean, Is.InRange(0.40, 0.70), "Earth-like world with continents/deserts/ice should sustain Earth-like cloud cover");
+        });
+    }
+
     [TestCaseSource(nameof(Planets))]
     public void CloudField_HasClearAndCloudyRegions(string name)
     {

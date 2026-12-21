@@ -96,8 +96,8 @@ namespace SolarWeb.Pneuma.Planetary
     private readonly float[] scratchMoisture = new float[CellCount];
     private readonly float[] scratchDisturbance = new float[CellCount];
 
-    /// <summary>Saturation threshold as a multiple of the planet's condensable supply (mean relative humidity stays below 1).</summary>
-    private const float SatHeadroom = 0.74f;
+    /// <summary>Saturation threshold as a multiple of the planet's condensable supply (balances Earth-like cloud cover with clear gaps across compositions and surface masks).</summary>
+    private const float SatHeadroom = 0.69f;
     /// <summary>Disturbance decay time scale (days).</summary>
     private const double DisturbanceTauDays = 0.8;
     /// <summary>Disturbance blobs seeded per day at DynamicEnergy = 1.</summary>
@@ -666,8 +666,9 @@ namespace SolarWeb.Pneuma.Planetary
       float cosSubLon = MathF.Cos(subLon);
       int h2o = FindGasIndex("H2O");
 
-      // Slow enough that the dry slot behind a rainout persists and is carried downstream.
-      float evapK = 1f - MathF.Exp((float)(-dtDays / 1.5));
+      // Slow enough that the dry slot behind a rainout persists and is carried downstream,
+      // while keeping global moisture from starving against cloud breakup (0.30 d).
+      float evapK = 1f - MathF.Exp((float)(-dtDays / 1.2));
       // Saturation scales with what the planet can condense, so mean relative humidity sits below 1
       // and cloud needs uplift, cooling or a moisture surplus (a fixed threshold saturated Ketha's
       // ammonia deck everywhere).
