@@ -186,7 +186,9 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       double fracMoved = math.min(1.0, math.abs(totalFlux) / (double)srcTotal);
 
       bool srcIsPool = srcIdx != SentinelIndex && RetainsLiquidPool.IsCreated && RetainsLiquidPool[srcIdx] != 0;
-      float dstPortDepth = (totalFlux > 0f) ? FacePortDepthB[fIdx] : FacePortDepthA[fIdx];
+      // Dynamic faces leave the port depths unassigned; the depth is only read when they exist.
+      float dstPortDepth = !FacePortDepthA.IsCreated ? 0f
+          : (totalFlux > 0f) ? FacePortDepthB[fIdx] : FacePortDepthA[fIdx];
       bool dstIsHeadspaceVent = FacePortDepthA.IsCreated
           && FaceFlowDirection[fIdx] == 0
           && FaceActivePumpRate[fIdx] <= 0f
