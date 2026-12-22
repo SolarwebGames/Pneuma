@@ -137,16 +137,29 @@ namespace SolarWeb.Pneuma.Metabolism
     public int CurrentRegionStride => currentRegionStride;
     public int CurrentCellStride => currentCellStride;
 
-    public void ClearCellDangerBuffers()
+    /// <summary>
+    /// Exclusive end of the part of <see cref="CellDangerLevels"/> written since it was last cleared.
+    /// Everything past it is already zero. Starts unknown, so the first clear covers the whole buffer.
+    /// </summary>
+    private int cellDangerDirtyLength = int.MaxValue;
+
+    /// <summary>
+    /// Zeroes the cell danger buffers. <paramref name="nextWriteLength"/> is the end of the range the
+    /// caller is about to write (batch count x cell stride). Only the range written since the last
+    /// clear is zeroed: the buffer holds 16 batch rows, and most maps write one or two.
+    /// </summary>
+    public void ClearCellDangerBuffers(int nextWriteLength = int.MaxValue)
     {
       if (CellDangerLevels.IsCreated)
       {
+        int clearLength = math.min(CellDangerLevels.Length, cellDangerDirtyLength);
         unsafe
         {
           Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemClear(
             Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(CellDangerLevels),
-            CellDangerLevels.Length * sizeof(float));
+            (long)clearLength * sizeof(float));
         }
+        cellDangerDirtyLength = math.max(0, nextWriteLength);
       }
       if (CellPhysicalHazardLevels.IsCreated)
       {

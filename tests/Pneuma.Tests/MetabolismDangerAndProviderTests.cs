@@ -436,6 +436,44 @@ public sealed class MetabolismDangerAndProviderTests
         }
     }
 
+    [Test]
+    public void CellDanger_ClearsCellsWhoseRegionGoesInactive()
+    {
+        // The step clears only the part of the cell danger buffer it wrote last time. A cell whose
+        // region drops out of the active set must still read zero, as it did when every step
+        // cleared the whole buffer.
+        var (manager, grid, humanDef) = CreateKethaSim();
+        try
+        {
+            var metabolizer = new StubMetabolizer(position: 2, region: grid.SentinelRegionIndex);
+            manager.Metabolism.AddMetabolizer(metabolizer, humanDef);
+            var met = manager.Metabolism;
+
+            manager.Tick(1f / 15f, 4);
+            int stride = met.CurrentCellStride;
+            Assert.That(met.CellDangerLevels[0 * stride + 0], Is.GreaterThan(0.5f),
+                "Sanity check: the Ketha room's cell reports danger while its region is active.");
+
+            // A region with no volume is inactive, so its cell leaves the active cell list.
+            grid.RegionPhysicsBuffer.RegionVolumes[0] = 0f;
+            manager.Tick(1f / 15f, 4);
+
+            for (int i = 0; i < met.CellDangerLevels.Length; i++)
+            {
+                if (i == 1 || i == grid.SentinelCellIndex) continue; // active room cell and the sentinel slot
+                Assert.That(met.CellDangerLevels[i], Is.EqualTo(0f), $"Cell danger slot {i} must be cleared.");
+            }
+        }
+        finally
+        {
+            grid.AmbientEnvironment.Dispose();
+            grid.Dispose();
+            manager.ExchangerBuffer.Dispose();
+            manager.Metabolism.Dispose();
+            manager.Dispose();
+        }
+    }
+
     private sealed class StubMetabolizer : IMetabolizer
     {
         public int Position { get; }

@@ -22,7 +22,7 @@ namespace SolarWeb.Pneuma.Simulation
       // batches the jobs only fill PhysicalHazardLevels; their per-batch loops run zero times.
 
       // Reset cell-level danger buffers before sync to prevent stale values from inactive cells persisting.
-      manager.Metabolism.ClearCellDangerBuffers();
+      manager.Metabolism.ClearCellDangerBuffers((int)System.Math.Min(int.MaxValue, (long)manager.Metabolism.PawnBatchCount * State.Stride + 1));
 
       var handle = new ComputeMetabolismDanger
       {
