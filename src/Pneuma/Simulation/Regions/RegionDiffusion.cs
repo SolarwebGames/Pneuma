@@ -240,6 +240,7 @@ namespace SolarWeb.Pneuma.Simulation
         CondensableGasCount = manager.GasRegistry.GasData.CondensableGasCount,
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
+        GasPresentMask = manager.RegionPhysics.GasPresentMask,
       };
 
       // Every region that can hold gas, not the active list Ã¢â‚¬â€ see ApplyConservativeRegionFlux docs.

@@ -86,6 +86,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public int GasCount;
     public int RegionStride;
 
+    /// <summary>
+    /// Optional bit g set when gas g has a nonzero fraction in some region at this step's sync (see
+    /// <see cref="SyncAndPrecomputeRegions.GasPresentMask"/>). An absent gas has zero micromoles in
+    /// every region, and its flux rows are +/-0, which accumulation does not book, so its delta row
+    /// is zero too. Applying a zero delta to a zero row changes nothing, so the row is skipped.
+    /// </summary>
+    [ReadOnly] public NativeArray<long> GasPresentMask;
+
     public void Execute(int startIndex, int count)
     {
       // Micromoles that actually moved, and the inventory to judge them against, per region.
@@ -97,8 +105,10 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       long* pGas = (long*)uMoles.GetUnsafePtr();
       long* pNet = (long*)RegionNetFlux.GetUnsafePtr();
 
+      long presentMask = GasPresentMask.IsCreated && GasCount <= 64 ? GasPresentMask[0] : -1L;
       for (int g = 0; g < GasCount; g++)
       {
+        if (presentMask != -1L && ((presentMask >> g) & 1L) == 0) continue;
         long* d = pGasDelta + (g * RegionStride + startIndex);
         long* u = pGas + (g * RegionStride + startIndex);
         long* net = pNet + (g * RegionStride + startIndex);
