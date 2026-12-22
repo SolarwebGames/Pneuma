@@ -1278,6 +1278,7 @@ namespace SolarWeb.Pneuma.Simulation
 			FanJetField.Dispose();
 			PlantSimulator.Dispose();
 			RegionDiffusion?.Dispose();
+			RegionPhysics?.Dispose();
 			if (DirtyFaceIndices.IsCreated) DirtyFaceIndices.Dispose();
 		}
 	}

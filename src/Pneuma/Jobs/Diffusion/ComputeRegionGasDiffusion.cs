@@ -118,6 +118,12 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     public bool SkipQuiescentFaces;
     /// <summary>Per region, from SyncAndPrecomputeRegions. Read only when SkipQuiescentFaces.</summary>
     [ReadOnly] public NativeArray<int> ActiveTicks;
+    /// <summary>
+    /// Optional RegionPhysics.GasPresentMask. A gas whose bit is clear has +0 fractions on both sides
+    /// of every face, for which the vector kernel stores +0 in every lane; its row is cleared instead.
+    /// The valve, regulator and scalar-tail passes still run, so the result is bit-identical.
+    /// </summary>
+    [ReadOnly] public NativeArray<long> GasPresentMask;
 
     public void Execute(int startIndex, int count)
     {
@@ -394,6 +400,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       var vTimeStep = new Vector<float>(TimeStep);
       var vQuarter = new Vector<float>(0.25f);
 
+      long presentMask = GasPresentMask.IsCreated && GasCount <= 64 ? GasPresentMask[0] : -1L;
+
       for (int g = 0; g < GasCount; g++)
       {
         float sConstant = S_Constants[g];
@@ -405,12 +413,24 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         float scaledS = sConstant * combinedScale;
 
         int j = 0;
+        bool gasAbsent = presentMask != -1L && ((presentMask >> g) & 1L) == 0;
         if (canVectorize)
         {
-          for (int k = 0; k < count; k++)
+          if (gasAbsent)
           {
-            if (skip[k] != 0) { fracAs[k] = 0f; fracBs[k] = 0f; }
-            else { fracAs[k] = gasFractions[faceA[k]]; fracBs[k] = gasFractions[faceB[k]]; }
+            // Same lanes the vector loop below would have written, all +0; the valve and regulator
+            // passes after it still run on the zero fractions.
+            for (int k = 0; k < count; k++) { fracAs[k] = 0f; fracBs[k] = 0f; }
+            j = count - (count % w);
+            UnsafeUtility.MemClear(gasFlux, (long)j * sizeof(float));
+          }
+          else
+          {
+            for (int k = 0; k < count; k++)
+            {
+              if (skip[k] != 0) { fracAs[k] = 0f; fracBs[k] = 0f; }
+              else { fracAs[k] = gasFractions[faceA[k]]; fracBs[k] = gasFractions[faceB[k]]; }
+            }
           }
 
           var vGasDia = new Vector<float>(gasDiameter);

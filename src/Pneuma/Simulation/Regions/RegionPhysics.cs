@@ -8,10 +8,23 @@ using SolarWeb.Pneuma.Logging;
 
 namespace SolarWeb.Pneuma.Simulation
 {
-  public class RegionPhysics
+  public class RegionPhysics : System.IDisposable
   {
     private AtmosphereGrid State => manager.State;
     private readonly AtmosphereManager manager;
+
+    /// <summary>
+    /// Bit g set when gas g has a non-zero molar fraction (bit pattern) in any synced region this
+    /// step, written by <see cref="SyncAndPrecomputeRegions"/>. Kernels that read only fractions may
+    /// skip a gas whose bit is clear: every fraction they would read for it is +0. All bits are set
+    /// when there are more than 64 gases.
+    /// </summary>
+    public Unity.Collections.NativeArray<long> GasPresentMask;
+
+    public void Dispose()
+    {
+      if (GasPresentMask.IsCreated) GasPresentMask.Dispose();
+    }
 
     public RegionPhysics(AtmosphereManager manager)
     {
@@ -22,8 +35,13 @@ namespace SolarWeb.Pneuma.Simulation
     {
       // Sync + precompute in one fused pass â€” totals/pressure/activity and all derived
       // physics (SpeedOfSound, TFactor, MolarFractions, etc.) streamed together.
+      if (!GasPresentMask.IsCreated)
+        GasPresentMask = new Unity.Collections.NativeArray<long>(1, Unity.Collections.Allocator.Persistent);
+      GasPresentMask[0] = 0;
+
       var syncJob = new SyncAndPrecomputeRegions
       {
+        GasPresentMask = GasPresentMask,
         uMoles = State.RegionGasComposition.uMoles,
         GasMolarMassesScaled = manager.GasRegistry.GasData.MolarMassScaled,
         RegionVolumes = State.RegionPhysicsBuffer.RegionVolumes,

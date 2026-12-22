@@ -64,6 +64,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     [NativeDisableParallelForRestriction] public NativeArray<float> LiquidVolumeM3;
     [NativeDisableParallelForRestriction] public NativeArray<float> SolidVolumeM3;
     [NativeDisableParallelForRestriction] public NativeArray<float> MolarFractions;   // GasCount * RegionStride
+    /// <summary>Optional: per-gas presence bits ORed in from every batch (RegionPhysics.GasPresentMask).</summary>
+    [NativeDisableParallelForRestriction] public NativeArray<long> GasPresentMask;
 
     public int GasCount;
     public int RegionStride;
@@ -183,6 +185,23 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
                                             MolarHeatCapacityAtConstantPressure[g],
                                             MolarHeatCapacityAtConstantVolume[g], count);
         }
+      }
+
+      if (GasPresentMask.IsCreated)
+      {
+        long present = 0;
+        if (GasCount > 64) present = -1L;
+        else
+        {
+          for (int g = 0; g < GasCount; g++)
+          {
+            int* row = (int*)(fractionsPtr + g * RegionStride + startIndex);
+            for (int j = 0; j < count; j++)
+              if (row[j] != 0) { present |= 1L << g; break; }
+          }
+        }
+        if (present != 0)
+          System.Threading.Interlocked.Or(ref *(long*)GasPresentMask.GetUnsafePtr(), present);
       }
 
       const float Rf = 8.314462618f;
