@@ -196,6 +196,14 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
         }
         else
         {
+          // Above the critical temperature with no liquid to boil off, pSat is SupercriticalPsatKpa,
+          // so nothing transfers unless the partial pressure exceeds it: skip the pow() calls. This is
+          // N2, O2 and Ar in every room. Exact: same pActual expression and comparison as below.
+          if (liquidMol <= 0 && CriticalTemperatureK.IsCreated && CriticalTemperatureK[g] > 0f
+              && tempK >= CriticalTemperatureK[g]
+              && (float)gasUMol * invTotal * pressureKpa <= SupercriticalPsatKpa)
+            continue;
+
           // Saturation vapor pressure via Antoine equation, and its slope dPsat/dT.
           // Over no liquid the vapor condenses as pure liquid, so the share is 1.
           float liquidShare = 1f;
