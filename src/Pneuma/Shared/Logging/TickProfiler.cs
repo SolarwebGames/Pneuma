@@ -53,6 +53,9 @@ namespace SolarWeb.Pneuma.Logging
     VisualsFinalize,
     AbsorbEquilibrated,
     PostStepCallbacks,
+    FanJetField,
+    ResolvePumpRates,
+    CountOpenFaces,
     Count
   }
 

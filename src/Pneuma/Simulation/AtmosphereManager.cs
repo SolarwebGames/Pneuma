@@ -558,9 +558,11 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Fan jet field reads fresh PressureKpa from RegionSync (for vacuum attenuation) and
 			// populates FaceFanVelocityNormal / FaceFanSpeed / MeanAirSpeedMS before face precompute.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("FanJetField");
 			handle = FanJetField.UpdateFanField(handle);
 			handle = CompleteIfNeeded(handle);
+			Logging.TickProfiler.End(Logging.TickStage.FanJetField, stageStart);
 			stageStart = Logging.TickProfiler.Begin();
 			Trace("GatherActiveRegions");
 			handle = RegionPhysics.DoGatherActiveRegions(handle);
@@ -572,11 +574,17 @@ namespace SolarWeb.Pneuma.Simulation
 			// The limiters in both precompute passes read the open-face counts, so refresh them first.
 			// Pump flows depend on the pressures they create; resolve them once, implicitly, so every
 			// kernel below moves the same, non-overshooting amount.
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("ResolvePumpRates");
 			handle = RegionPhysics.DoResolvePumpRates(timeStep, handle);
+			handle = CompleteIfNeeded(handle);
+			Logging.TickProfiler.End(Logging.TickStage.ResolvePumpRates, stageStart);
 
+			stageStart = Logging.TickProfiler.Begin();
 			Trace("CountOpenFaces");
 			handle = RegionPhysics.DoCountOpenFaces(handle);
+			handle = CompleteIfNeeded(handle);
+			Logging.TickProfiler.End(Logging.TickStage.CountOpenFaces, stageStart);
 
 			stageStart = Logging.TickProfiler.Begin();
 			Trace("PrecomputeStaticFaces");
