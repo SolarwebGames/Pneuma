@@ -55,6 +55,11 @@ namespace SolarWeb.Pneuma.Simulation.UI
 		public bool FlowVisualsRequested { get; set; }
 		public bool SpectrographVisualsRequested { get; set; }
 		public bool VFXVisualsRequested { get; set; }
+		/// <summary>
+		/// Host is throttling VFX prep (still visible, just not recomputed this step): keep the last
+		/// prepared VFX lists marked ready instead of clearing the flag.
+		/// </summary>
+		public bool VFXReuseLastData { get; set; }
 
 		public int SelectedMetabolismBatchIdx { get; set; } = -1;
 		public int SelectedGasId { get; set; } = -1;
@@ -176,7 +181,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 			IsFlowDataReady = false;
 			IsFlowFieldDataReady = false;
 			IsSpectrographDataReady = false;
-			IsVFXDataReady = false;
+			if (VFXVisualsRequested || !VFXReuseLastData) IsVFXDataReady = false;
 
 			JobHandle combined = dependency;
 			int requiredSize = State.MapWidth * State.MapHeight;
