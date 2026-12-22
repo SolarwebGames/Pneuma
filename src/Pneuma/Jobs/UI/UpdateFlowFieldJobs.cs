@@ -66,6 +66,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
     public int SentinelCellIndex;
     public float VisibilityThresholdUMol;
     public float MinPermeabilityThreshold;
+    public int DiffusionPadding;
 
     public void Execute()
     {
@@ -148,8 +149,8 @@ namespace SolarWeb.Pneuma.Jobs.UI
         int count = RegionFaceToCellCounts[fIdx];
         if (count <= 0) continue;
 
-        // Per-cell flux magnitude so wide open boundaries don't overpower narrow vents
-        float cellFlux = absNet / math.sqrt(count);
+        // True per-cell flux magnitude so linear flux density is uniform across wide open seams and narrow vents
+        float cellFlux = absNet / math.max(1, count);
         float2 fluxVec = dir * cellFlux;
         float3 col = (maxAbsFlux > 0f) ? GasOverlayColor[maxGasIdx] : new float3(1f, 1f, 1f);
 
@@ -245,12 +246,13 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
       if (maxX >= minX)
       {
-        // Pad by 4 cells for the 4 orthogonal diffusion passes
+        // Pad to match the diffusion pass count so flow spreads without clipping against FlowBounds
+        int pad = math.max(1, DiffusionPadding > 0 ? DiffusionPadding : 4);
         FlowBounds[0] = new int4(
-            math.max(0, minX - 4),
-            math.max(0, minZ - 4),
-            math.min(MapWidth - 1, maxX + 4),
-            math.min(MapHeight - 1, maxZ + 4));
+            math.max(0, minX - pad),
+            math.max(0, minZ - pad),
+            math.min(MapWidth - 1, maxX + pad),
+            math.min(MapHeight - 1, maxZ + pad));
       }
       else
       {
@@ -316,9 +318,9 @@ namespace SolarWeb.Pneuma.Jobs.UI
   }
 
   /// <summary>
-  /// One pass of wall/room-aware orthogonal diffusion on the cell flow field.
+  /// One pass of wall/room-aware isotropic 8-neighbor diffusion on the cell flow field.
   /// Parallelized per row (arrayLength = MapHeight) and restricted to the active
-  /// padded bounding box in <see cref="FlowBounds"/>. Repeated 4 times via ping-pong
+  /// padded bounding box in <see cref="FlowBounds"/>. Repeated via ping-pong
   /// buffers so boundary fluxes spread smoothly into room interiors without leaking
   /// across airtight walls or closed doors.
   /// </summary>
@@ -357,14 +359,20 @@ namespace SolarWeb.Pneuma.Jobs.UI
       {
         int i = rowStart + x;
 
-        // Fast zero-skip: if cell and all 4 orthogonal neighbors have zero flow weight,
+        // Fast zero-skip: if cell and all 8 neighbors have zero flow weight,
         // output is guaranteed zero without region/room lookups or division.
         float wCenter = InWeight[i];
+        bool hasLeft = x > 0;
+        bool hasRight = x + 1 < width;
         bool anyFlow = wCenter != 0f
-            || (x > 0 && InWeight[i - 1] != 0f)
-            || (x + 1 < width && InWeight[i + 1] != 0f)
+            || (hasLeft && InWeight[i - 1] != 0f)
+            || (hasRight && InWeight[i + 1] != 0f)
             || (hasDown && InWeight[i - width] != 0f)
-            || (hasUp && InWeight[i + width] != 0f);
+            || (hasUp && InWeight[i + width] != 0f)
+            || (hasDown && hasLeft && InWeight[i - width - 1] != 0f)
+            || (hasDown && hasRight && InWeight[i - width + 1] != 0f)
+            || (hasUp && hasLeft && InWeight[i + width - 1] != 0f)
+            || (hasUp && hasRight && InWeight[i + width + 1] != 0f);
 
         if (!anyFlow)
         {
@@ -385,16 +393,22 @@ namespace SolarWeb.Pneuma.Jobs.UI
 
         int centerRoom = (reg == SentinelRegionIndex) ? -2 : RegionToRoomIndex[reg];
 
-        float2 velSum = InVel[i] * 2.0f;
-        float3 colSum = InColorWeighted[i] * 2.0f;
-        float wSum = wCenter * 2.0f;
-        float denom = 2.0f;
+        float2 velSum = InVel[i];
+        float3 colSum = InColorWeighted[i];
+        float wSum = wCenter;
+        float denom = 1.0f;
 
-        // 4 orthogonal neighbors
-        if (x > 0) Accumulate(i - 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-        if (x + 1 < width) Accumulate(i + 1, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-        if (hasDown) Accumulate(i - width, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
-        if (hasUp) Accumulate(i + width, reg, centerRoom, ref velSum, ref colSum, ref wSum, ref denom);
+        // 4 orthogonal neighbors (weight 1.0)
+        if (hasLeft) Accumulate(i - 1, reg, centerRoom, 1.0f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasRight) Accumulate(i + 1, reg, centerRoom, 1.0f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasDown) Accumulate(i - width, reg, centerRoom, 1.0f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasUp) Accumulate(i + width, reg, centerRoom, 1.0f, ref velSum, ref colSum, ref wSum, ref denom);
+
+        // 4 diagonal neighbors (weight 0.5) for isotropic spread instead of axis-aligned crosses
+        if (hasDown && hasLeft) Accumulate(i - width - 1, reg, centerRoom, 0.5f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasDown && hasRight) Accumulate(i - width + 1, reg, centerRoom, 0.5f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasUp && hasLeft) Accumulate(i + width - 1, reg, centerRoom, 0.5f, ref velSum, ref colSum, ref wSum, ref denom);
+        if (hasUp && hasRight) Accumulate(i + width + 1, reg, centerRoom, 0.5f, ref velSum, ref colSum, ref wSum, ref denom);
 
         float inv = 1f / denom;
         OutVel[i] = velSum * inv;
@@ -407,6 +421,7 @@ namespace SolarWeb.Pneuma.Jobs.UI
         int nIdx,
         int centerReg,
         int centerRoom,
+        float weight,
         ref float2 velSum,
         ref float3 colSum,
         ref float wSum,
@@ -421,10 +436,10 @@ namespace SolarWeb.Pneuma.Jobs.UI
         if (nRoom != centerRoom) return;
       }
 
-      velSum += InVel[nIdx];
-      colSum += InColorWeighted[nIdx];
-      wSum += InWeight[nIdx];
-      denom += 1f;
+      velSum += InVel[nIdx] * weight;
+      colSum += InColorWeighted[nIdx] * weight;
+      wSum += InWeight[nIdx] * weight;
+      denom += weight;
     }
   }
 

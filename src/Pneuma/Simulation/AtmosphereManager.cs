@@ -965,6 +965,14 @@ namespace SolarWeb.Pneuma.Simulation
 		public Action<int, int, float, string>? HeatSourceInjector;
 
 		/// <summary>
+		/// Optional temperature-bounded injector for continuous thermostatted heat sources:
+		/// (worldIdx, regIdx, energy, source, limitTempK). When set, the host caps single-step energy
+		/// so a small or residual region cannot overshoot the thermostat setpoint or element cutoff
+		/// in one pulse. Falls back to <see cref="HeatSourceInjector"/> / <see cref="HeatInjector"/>.
+		/// </summary>
+		public Action<int, int, float, string, float>? BoundedHeatSourceInjector;
+
+		/// <summary>
 		/// Queue energy (host units) for a world cell. Applied early in the next simulation tick,
 		/// after pending splits are materialised, so it lands on the cell's final region.
 		/// </summary>
@@ -1145,7 +1153,11 @@ namespace SolarWeb.Pneuma.Simulation
 					if (tripped) continue;
 				}
 
-				injector(kvp.Key, injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source);
+				float limitTempK = (senseReg == injectReg) ? src.TargetTempK : src.InjectCutoffTempK;
+				if (BoundedHeatSourceInjector != null)
+					BoundedHeatSourceInjector(kvp.Key, injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source, limitTempK);
+				else
+					injector(kvp.Key, injectReg, src.EnergyPerGameTick * elapsedTicks, src.Source);
 			}
 
 			for (int i = 0; i < expiredHeatSources.Count; i++)

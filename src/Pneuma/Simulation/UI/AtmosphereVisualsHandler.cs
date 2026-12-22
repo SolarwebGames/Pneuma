@@ -12,6 +12,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 {
 	public class AtmosphereVisualsHandler : IDisposable
 	{
+		private const int FlowDiffusionPasses = 10;
 		private readonly AtmosphereManager manager;
 		private AtmosphereGrid State => manager.State;
 
@@ -428,13 +429,15 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					SentinelCellVolume = Grid.AtmosphereGrid.DefaultCellVolume,
 					SentinelCellIndex = State.SentinelCellIndex,
 					VisibilityThresholdUMol = 5000f,
-					MinPermeabilityThreshold = 0.0001f
+					MinPermeabilityThreshold = 0.0001f,
+					DiffusionPadding = FlowDiffusionPasses
 				};
 
 				var h = splatJob.ScheduleOrRun(dependency);
 
-				// 4 ping-pong passes diffuse boundary flux smoothly ~4-5 cells into room interiors
-				for (int pass = 0; pass < 4; pass++)
+				// Even number of ping-pong passes diffuses boundary flux smoothly into room interiors
+				// while landing the final result back in buffer A.
+				for (int pass = 0; pass < FlowDiffusionPasses; pass++)
 				{
 					bool aToB = (pass % 2) == 0;
 					var diffJob = new DiffuseFlowFieldJob
@@ -455,7 +458,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					h = diffJob.ScheduleOrRun(State.MapHeight, 4, h);
 				}
 
-				// After 4 passes (0:A->B, 1:B->A, 2:A->B, 3:B->A), final diffused result is in A
+				// Final diffused result is in A (FlowDiffusionPasses is even)
 				var gatherJob = new GatherFlowFieldSamplesJob
 				{
 					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
@@ -467,7 +470,7 @@ namespace SolarWeb.Pneuma.Simulation.UI
 					OutFlowChevrons = FlowFieldChevrons,
 					MapWidth = State.MapWidth,
 					MapHeight = State.MapHeight,
-					MinCellFluxUMol = 1200f,
+					MinCellFluxUMol = 350f,
 					MinChevronFluxUMol = 2200f
 				};
 
