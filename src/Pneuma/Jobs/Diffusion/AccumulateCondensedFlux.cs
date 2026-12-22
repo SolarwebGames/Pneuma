@@ -186,8 +186,14 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       double fracMoved = math.min(1.0, math.abs(totalFlux) / (double)srcTotal);
 
       bool srcIsPool = srcIdx != SentinelIndex && RetainsLiquidPool.IsCreated && RetainsLiquidPool[srcIdx] != 0;
-      double liquidFrac = fracMoved;
-      if (srcIsPool)
+      float dstPortDepth = (totalFlux > 0f) ? FacePortDepthB[fIdx] : FacePortDepthA[fIdx];
+      bool dstIsHeadspaceVent = FacePortDepthA.IsCreated
+          && FaceFlowDirection[fIdx] == 0
+          && FaceActivePumpRate[fIdx] <= 0f
+          && dstIdx != SentinelIndex && RetainsLiquidPool.IsCreated && RetainsLiquidPool[dstIdx] != 0
+          && dstPortDepth <= 0.05f;
+      double liquidFrac = dstIsHeadspaceVent ? 0.0 : fracMoved;
+      if (!dstIsHeadspaceVent && srcIsPool)
       {
         long srcPool = 0;
         for (int lg = 0; lg < GasCount; lg++) srcPool += PreviousLiquidUMoles[(lg * RegionStride) + srcIdx];
@@ -201,7 +207,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         int srcSlot = (lg * RegionStride) + srcIdx;
 
         long srcLiquid = PreviousLiquidUMoles[srcSlot];
-        if (srcLiquid > 0)
+        if (srcLiquid > 0 && liquidFrac > 0.0)
         {
           long liqToMove = (long)math.round(srcLiquid * liquidFrac);
           if (liqToMove > 0) BookCondensedMove(lg, srcIdx, dstIdx, liqToMove, liquid: true);
@@ -237,13 +243,24 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
         bool forward = dP > 0f;
         if (dir == 0 || (dir > 0) == forward)
         {
-          float share = forward ? shareA : shareB;
-          float vol = LiquidMath.LiquidConductanceM3PerSecPerKpa * perm * math.abs(dP) * share * TimeStep;
+          // Do not let passive pressure flow turn a pooled vessel's top headspace gas vent
+          // (flowDir == 0, pumpRate == 0, portDepth == 0) into a one-way liquid diode that
+          // drains liquid out of the pipe manifold back into the tank.
+          int dstReg = forward ? iB : iA;
+          float dstPortDepth = forward ? FacePortDepthB[fIdx] : FacePortDepthA[fIdx];
+          bool dstIsHeadspaceVent = dir == 0 && pumpRate <= 0f
+              && RetainsLiquidPool.IsCreated && dstReg != SentinelIndex && RetainsLiquidPool[dstReg] != 0
+              && dstPortDepth <= 0.05f;
+          if (!dstIsHeadspaceVent)
+          {
+            float share = forward ? shareA : shareB;
+            float vol = LiquidMath.LiquidConductanceM3PerSecPerKpa * perm * math.abs(dP) * share * TimeStep;
 
-          float stiffness = (iA == SentinelIndex ? 0f : pA / GasVolume(iA))
-                          + (iB == SentinelIndex ? 0f : pB / GasVolume(iB));
-          if (stiffness > 1e-6f) vol = math.min(vol, 0.5f * math.abs(dP) / stiffness);
-          pressureVol = forward ? vol : -vol;
+            float stiffness = (iA == SentinelIndex ? 0f : pA / GasVolume(iA))
+                            + (iB == SentinelIndex ? 0f : pB / GasVolume(iB));
+            if (stiffness > 1e-6f) vol = math.min(vol, 0.5f * math.abs(dP) / stiffness);
+            pressureVol = forward ? vol : -vol;
+          }
         }
       }
 
@@ -251,7 +268,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       if (pumpRate > 0f && dir != 0)
       {
         int pSrc = dir > 0 ? iA : iB;
-        float share = dir > 0 ? shareA : shareB;
+        bool pSrcPooled = (RetainsLiquidPool.IsCreated && pSrc != SentinelIndex && RetainsLiquidPool[pSrc] != 0) || FloodsAt(pSrc);
+        float share = pSrcPooled ? (dir > 0 ? shareA : shareB) : (LiquidVolumeM3[pSrc] > 0f ? 1f : 0f);
         float back = math.max(0f, LiquidSidePressure(dir > 0 ? iB : iA) - LiquidSidePressure(pSrc));
         float vm = MeanLiquidMolarVolume(pSrc);
         float maxPowerW = FaceMaxPumpPowerW.IsCreated ? FaceMaxPumpPowerW[fIdx] : 0f;
