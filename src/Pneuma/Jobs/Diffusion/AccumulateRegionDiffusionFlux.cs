@@ -93,6 +93,13 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
     /// </summary>
     public NativeArray<long> BoundaryFluxUMoles;
 
+    /// <summary>
+    /// Optional bit g set when gas g has a nonzero fraction in some region this step (see
+    /// <see cref="SyncAndPrecomputeRegions.GasPresentMask"/>). An absent gas's flux row is all +/-0,
+    /// which AccumulateGasFluxRow already treats as no flux, so skipping it changes nothing.
+    /// </summary>
+    [ReadOnly] public NativeArray<long> GasPresentMask;
+
     public int GasCount;
     public int RegionStride;
     public int FaceStride;
@@ -121,6 +128,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
 
       if (SkipCondensed || g != 0)
       {
+        if (GasPresentMask.IsCreated && GasCount <= 64 && g < 64 && ((GasPresentMask[0] >> g) & 1L) == 0)
+          return;
         float* pFlux = (float*)FaceGasFlux.GetUnsafeReadOnlyPtr() + fluxOffset;
         int* pFaceA = (int*)FaceRegionA.GetUnsafeReadOnlyPtr();
         int* pFaceB = (int*)FaceRegionB.GetUnsafeReadOnlyPtr();

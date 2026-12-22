@@ -137,6 +137,7 @@ namespace SolarWeb.Pneuma.Simulation
         PendingCondensedArrivingJK = State.RegionPhysicsBuffer.PendingCondensedArrivingJK,
         PendingCondensedCapacityDeltaJK = State.RegionPhysicsBuffer.PendingCondensedCapacityDeltaJK,
         LiquidPumpWorkJ = State.RegionPhysicsBuffer.LiquidPumpWorkJ,
+        GasPresentMask = manager.RegionPhysics.GasPresentMask,
         TimeStep = timeStep,
         FacePortDepthA = State.RegionFaceBuffer.FacePortDepthA,
         FacePortDepthB = State.RegionFaceBuffer.FacePortDepthB,
