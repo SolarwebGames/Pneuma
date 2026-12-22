@@ -662,7 +662,10 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.FaceStart[slot] = faceStart;
       State.DynamicRegions.FaceCount[slot] = facesAdded;
 
-      manager.WindMap?.MarkDirty();
+      // Only the fan field depends on the region graph. Wind exposure reads BlocksWind/IsRoofed and
+      // static face geometry, none of which a split changes (dynamic faces carry zero exposure), so
+      // a full wind refresh here recomputed every map cell to the same values: 2-3 ms per split.
+      manager.FanJetField?.MarkDirty();
     }
 
     private void BuildFacesForDynamicRegion(int slot, int dynRegIdx, int parentRegIdx, int worldIdx, bool isOneWay)
@@ -820,7 +823,10 @@ namespace SolarWeb.Pneuma.Simulation
       State.DynamicRegions.FaceStart[slot] = faceStart;
       State.DynamicRegions.FaceCount[slot] = facesAdded;
 
-      manager.WindMap?.MarkDirty();
+      // Only the fan field depends on the region graph. Wind exposure reads BlocksWind/IsRoofed and
+      // static face geometry, none of which a split changes (dynamic faces carry zero exposure), so
+      // a full wind refresh here recomputed every map cell to the same values: 2-3 ms per split.
+      manager.FanJetField?.MarkDirty();
     }
 
     /// <summary>
