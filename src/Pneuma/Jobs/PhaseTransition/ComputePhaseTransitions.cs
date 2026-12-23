@@ -86,6 +86,9 @@ namespace SolarWeb.Pneuma.Jobs.PhaseTransition
     /// </summary>
     private const float MaxPhaseDeltaTPerTick = 2f;
 
+    // Compiled fully optimized at once, without profile-guided layout: the profile is taken on the first
+    // steps after a load and the resulting code ran about twice as slow as plain optimized code.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public void Execute(int index)
     {
       int simIdx = ActiveRegionIndices[index];
