@@ -20,7 +20,7 @@ The simulation operates on a region-based graph for efficient macro-scale transp
 - **Gas & Condensed-Phase Transport**: Pressure- and concentration-driven diffusion, buoyancy-driven convection, eddy mixing, expansion cooling, forced-air advection, and liquid/solute transport across pipes and regions.
 - **Thermal Transfer**: Structural heat capacity, radiative heat transfer across region faces and to vacuum, and thermostatted heat-source appliances (`SetHeatSource` / `EnqueueHeat`).
 - **Phase Transitions**: Condensation, evaporation, freezing, and solute solubility within vessels and atmospheric regions.
-- **Combustion**: Multi-gas chemical reactions with thermal energy release and byproduct production.
+- **Combustion**: Multi-gas chemical reactions with thermal energy release and byproduct production. Burn rate follows a flame front crossing the region, from each fuel's measured burning velocity, the mixture and the region's size.
 - **Metabolism & Plants**: A branchless SIMD-vectorized model for biological gas exchange using an Array of Structures of Arrays (AoSoA) layout, alongside plant flux limiting and nutrient circulation.
 - **Diagnostics**: `PneumaLog` host logger facade, `TickCrashTracer` per-tick breadcrumbs, `TickProfiler`, and a `DEBUG` transport mass-conservation ledger.
 
