@@ -21,6 +21,13 @@ namespace SolarWeb.Pneuma.Simulation
     /// </summary>
     public Unity.Collections.NativeArray<long> GasPresentMask;
 
+    /// <summary>
+    /// The mask as the jobs between RegionSync and flux application receive it. Tests turn
+    /// <see cref="UseGasPresentMask"/> off to compare against the same step without the skip.
+    /// </summary>
+    public Unity.Collections.NativeArray<long> GasPresentMaskForJobs => UseGasPresentMask ? GasPresentMask : default;
+    public static bool UseGasPresentMask = true;
+
     public void Dispose()
     {
       if (GasPresentMask.IsCreated) GasPresentMask.Dispose();
@@ -122,9 +129,8 @@ namespace SolarWeb.Pneuma.Simulation
     public JobHandle DoGatherActiveRegions(JobHandle dependency = default)
     {
       State.RegionStates.ActiveIndices.Clear();
-      State.RegionStates.ActiveCellIndices.Clear();
 
-      var handle = new GatherActiveIndices
+      return new GatherActiveIndices
       {
         IsActive = State.RegionStates.IsActive,
         ActiveTicks = State.RegionStates.ActiveTicks,
@@ -133,22 +139,6 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelIndex = State.SentinelRegionIndex,
         ActiveList = State.RegionStates.ActiveIndices,
       }.ScheduleOrRun(dependency);
-
-      if (manager.Metabolism.Batches.Count == 0)
-        return handle;
-
-      var activeCellListParallel = State.RegionStates.ActiveCellIndices.AsParallelWriter();
-
-      var cellHandle = new GatherActiveCellIndices
-      {
-        IsActive = State.RegionStates.IsActive,
-        SimToWorldIndex = State.GridLookups.SimToWorldIndex,
-        WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
-        SentinelRegionIndex = State.SentinelRegionIndex,
-        ActiveCellList = activeCellListParallel
-      }.ScheduleOrRun(State.Stride, 64, dependency);
-
-      return JobHandle.CombineDependencies(handle, cellHandle);
     }
 
     /// <summary>

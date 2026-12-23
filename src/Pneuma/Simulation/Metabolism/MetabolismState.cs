@@ -172,6 +172,25 @@ namespace SolarWeb.Pneuma.Metabolism
       }
     }
 
+    /// <summary>
+    /// For a caller about to write all of [0, <paramref name="writeLength"/>) of
+    /// <see cref="CellDangerLevels"/>: zeroes only what an earlier, longer write left past that range.
+    /// </summary>
+    public void PrepareCellDangerWrite(int writeLength)
+    {
+      if (!CellDangerLevels.IsCreated) return;
+      int staleEnd = math.min(CellDangerLevels.Length, cellDangerDirtyLength);
+      if (staleEnd > writeLength)
+      {
+        unsafe
+        {
+          float* p = (float*)Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(CellDangerLevels);
+          Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemClear(p + writeLength, (long)(staleEnd - writeLength) * sizeof(float));
+        }
+      }
+      cellDangerDirtyLength = writeLength;
+    }
+
     public float GetPhysicalHazard(int hazardIdx, int regionIdx)
     {
       if (!PhysicalHazardLevels.IsCreated || regionIdx < 0 || regionIdx >= currentRegionStride) return 0;

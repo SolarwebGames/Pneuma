@@ -1,13 +1,22 @@
 using SolarWeb.Pneuma.Compiler;
+using SolarWeb.Pneuma.Scheduling;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 
 namespace SolarWeb.Pneuma.Jobs.Metabolism
 {
+  /// <summary>
+  /// Publishes region danger and hazard levels to the per-cell buffers. Writes every cell it is given:
+  /// the region's value where the region is active, zero elsewhere, so the buffers need no clear pass
+  /// and no list of active cells. The sentinel's slot belongs to <see cref="SyncSentinelCellDanger"/>.
+  /// </summary>
   [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
-  public struct SyncRegionDangerToCells : IJobParallelForDefer
+  public unsafe struct SyncRegionDangerToCells : IJobParallelForBatch
   {
-    [ReadOnly] public NativeArray<int> ActiveCellIndices;
+    public const int MaxBatch = 256;
+
+    [ReadOnly] public NativeArray<bool> IsActive;
     [ReadOnly] public NativeArray<int> SimToWorldIndex;
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
 
@@ -25,43 +34,64 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
     public int SentinelRegionIndex;
     public int SentinelCellIndex;
 
-    public void Execute(int index)
+    public void Execute(int startIndex, int count)
     {
-      int simIdx = ActiveCellIndices[index];
-      int worldIdx = SimToWorldIndex[simIdx];
-      int regIdx = WorldToRegionIndex[worldIdx];
+      int* regions = stackalloc int[MaxBatch];
+      for (int j = 0; j < count; j++) regions[j] = ActiveRegionOf(startIndex + j);
 
-      // Robustness: ensure we don't access out of bounds regions
-      if (regIdx < 0 || regIdx >= RegionStride) return;
-
-      // 1. Sync Physical Hazards (same for all batches)
+      float* hazards = (float*)PhysicalHazardLevels.GetUnsafeReadOnlyPtr();
+      float* cellHazards = (float*)CellPhysicalHazardLevels.GetUnsafePtr();
       for (int h = 0; h < 4; h++)
-      {
-        CellPhysicalHazardLevels[h * Stride + simIdx] = PhysicalHazardLevels[h * RegionStride + regIdx];
-      }
+        WriteRow(hazards + h * RegionStride, cellHazards + h * Stride + startIndex, regions, count);
 
-      // 2. Sync Metabolism-Specific Danger Levels
+      float* danger = (float*)DangerLevels.GetUnsafeReadOnlyPtr();
+      float* cellDanger = (float*)CellDangerLevels.GetUnsafePtr();
       for (int b = 0; b < BatchCount; b++)
-      {
-        CellDangerLevels[b * Stride + simIdx] = DangerLevels[b * RegionStride + regIdx];
-      }
+        WriteRow(danger + b * RegionStride, cellDanger + b * Stride + startIndex, regions, count);
+    }
 
-      // 3. Explicitly Sync Sentinel Danger (External Environment)
-      // This is necessary because the SentinelCellIndex is NOT in ActiveCellIndices.
-      // We perform this check for every active cell to ensure the sentinel slot is eventually updated.
-      // In a ParallelFor, this is safe but redundant; however, since SentinelCellIndex is global, 
-      // it ensures that any world mapping to 'nothing' gets the correct ambient report.
-      if (index == 0) // Only one thread needs to do this
+    /// <summary>The active, non-sentinel region a sim cell belongs to, or -1.</summary>
+    internal int ActiveRegionOf(int simIdx)
+    {
+      int worldIdx = SimToWorldIndex[simIdx];
+      if (worldIdx < 0) return -1;
+      int regIdx = WorldToRegionIndex[worldIdx];
+      return regIdx >= 0 && regIdx < RegionStride && regIdx != SentinelRegionIndex && IsActive[regIdx] ? regIdx : -1;
+    }
+
+    private static void WriteRow(float* regionRow, float* cellRow, int* regions, int count)
+    {
+      for (int j = 0; j < count; j++)
       {
-        for (int h = 0; h < 4; h++)
-        {
-          CellPhysicalHazardLevels[h * Stride + SentinelCellIndex] = PhysicalHazardLevels[h * RegionStride + SentinelRegionIndex];
-        }
-        for (int b = 0; b < BatchCount; b++)
-        {
-          CellDangerLevels[b * Stride + SentinelCellIndex] = DangerLevels[b * RegionStride + SentinelRegionIndex];
-        }
+        int r = regions[j];
+        cellRow[j] = r >= 0 ? regionRow[r] : 0f;
       }
+    }
+  }
+
+  /// <summary>
+  /// Fills the sentinel cell's slot with the outdoor danger, so any lookup that lands on "no cell"
+  /// reads ambient conditions. Runs after <see cref="SyncRegionDangerToCells"/>. A slot that maps to an
+  /// active region keeps that region's value, and with no active cell on the map the slot stays zero.
+  /// </summary>
+  [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
+  public struct SyncSentinelCellDanger : IJob
+  {
+    public SyncRegionDangerToCells Cells;
+
+    public void Execute()
+    {
+      int slot = Cells.SentinelCellIndex;
+      if (Cells.ActiveRegionOf(slot) >= 0) return;
+
+      bool anyActive = false;
+      for (int i = 0; i < Cells.Stride && !anyActive; i++) anyActive = Cells.ActiveRegionOf(i) >= 0;
+      if (!anyActive) return;
+
+      for (int h = 0; h < 4; h++)
+        Cells.CellPhysicalHazardLevels[h * Cells.Stride + slot] = Cells.PhysicalHazardLevels[h * Cells.RegionStride + Cells.SentinelRegionIndex];
+      for (int b = 0; b < Cells.BatchCount; b++)
+        Cells.CellDangerLevels[b * Cells.Stride + slot] = Cells.DangerLevels[b * Cells.RegionStride + Cells.SentinelRegionIndex];
     }
   }
 }

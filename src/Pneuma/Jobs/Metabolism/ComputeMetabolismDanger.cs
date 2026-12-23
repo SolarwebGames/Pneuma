@@ -45,6 +45,12 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
     public int SentinelRegionIndex;
     public bool UpdateBiological;
 
+    /// <summary>
+    /// Optional RegionPhysics.GasPresentMask. A gas absent from the whole map has a zero fraction in
+    /// every region, so its row need not be read: rows are a cache line apart per region and gas.
+    /// </summary>
+    [ReadOnly] public NativeArray<long> GasPresentMask;
+
     public void Execute(int index)
     {
       int rIdx = ActiveRegionIndices[index];
@@ -60,11 +66,17 @@ namespace SolarWeb.Pneuma.Jobs.Metabolism
       {
         float* localFracs = stackalloc float[GasCount];
         ulong presentMask = 0;
+        ulong mapMask = GasPresentMask.IsCreated && GasCount <= 64 ? (ulong)GasPresentMask[0] : ulong.MaxValue;
 
         float invTotal = 1.0f / math.max(1.0f, (float)TotalUMoles[rIdx]);
 
         for (int g = 0; g < GasCount; g++)
         {
+          if (((mapMask >> g) & 1UL) == 0)
+          {
+            localFracs[g] = 0f;
+            continue;
+          }
           float frac = uMoles[g * RegionStride + rIdx] * invTotal;
           localFracs[g] = frac;
           if (frac > 0.0001f) presentMask |= 1UL << g; // Use a small noise floor for the mask

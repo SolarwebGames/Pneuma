@@ -51,6 +51,33 @@ namespace SolarWeb.Pneuma.Tests
       Assert.Greater(viaDoorway, viaStatic * 0.5f, "and at least half as much through the doorway region");
     }
 
+    /// <summary>Skipping gases absent from the map must not change a single bit of a doorway's transport.</summary>
+    [TestCase(0f)]
+    [TestCase(0.2f)]
+    public void AbsentGasSkip_IsBitIdentical_ThroughDoorway(float o2InA)
+    {
+      var with = StateAfterDoorwayRun(useMask: true, o2InA);
+      var without = StateAfterDoorwayRun(useMask: false, o2InA);
+      Assert.That(with.moles, Is.EqualTo(without.moles));
+      Assert.That(with.tempBits, Is.EqualTo(without.tempBits));
+      Assert.That(with.moles, Has.Some.Not.EqualTo(with.start), "Control: gas moved during the run");
+    }
+
+    private static (long[] moles, int[] tempBits, long start) StateAfterDoorwayRun(bool useMask, float o2InA)
+    {
+      bool prev = RegionPhysics.UseGasPresentMask;
+      RegionPhysics.UseGasPresentMask = useMask;
+      try
+      {
+        using var manager = CreateSim(out var grid, doorway: true, pressureA: 121.325f, pressureB: 101.325f, o2InA: o2InA);
+        long start = Gas(grid, N2, A);
+        Run(manager, grid, OpenDoor(manager, grid), 10f);
+        var temps = grid.RegionPhysicsBuffer.TemperatureK.ToArray();
+        return (grid.RegionGasComposition.uMoles.ToArray(), System.Array.ConvertAll(temps, System.BitConverter.SingleToInt32Bits), start);
+      }
+      finally { RegionPhysics.UseGasPresentMask = prev; }
+    }
+
     private static float PressureGapAfter(bool doorway, float seconds, int sealedWalls = 0)
     {
       using var manager = CreateSim(out var grid, doorway, pressureA: 121.325f, pressureB: 101.325f, o2InA: 0f,

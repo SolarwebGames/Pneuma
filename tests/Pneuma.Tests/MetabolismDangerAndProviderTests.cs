@@ -474,6 +474,60 @@ public sealed class MetabolismDangerAndProviderTests
         }
     }
 
+    [Test]
+    public void CellDanger_MatchesRegionDanger_InEveryCell_AsRegionsComeAndGo()
+    {
+        var (manager, grid, humanDef) = CreateKethaSim();
+        try
+        {
+            manager.Metabolism.AddMetabolizer(new StubMetabolizer(position: 2, region: grid.SentinelRegionIndex), humanDef);
+            var met = manager.Metabolism;
+            float volume = grid.RegionPhysicsBuffer.RegionVolumes[0];
+            bool sawDanger = false;
+
+            for (int step = 0; step < 24; step++)
+            {
+                // Region 0 drops out of the active set and comes back; on step 16 both do.
+                grid.RegionPhysicsBuffer.RegionVolumes[0] = step % 6 < 3 && step != 16 ? volume : 0f;
+                grid.RegionPhysicsBuffer.RegionVolumes[1] = step != 16 ? volume : 0f;
+                manager.Tick(1f / 15f, 4);
+
+                int stride = grid.Stride, regions = grid.RegionStride, outdoors = grid.SentinelRegionIndex;
+                int RegionOf(int sim)
+                {
+                    int world = grid.GridLookups.SimToWorldIndex[sim];
+                    int r = world >= 0 ? grid.GridLookups.WorldToRegionIndex[world] : -1;
+                    return r >= 0 && r != outdoors && grid.RegionStates.IsActive[r] ? r : -1;
+                }
+                bool anyActive = false;
+                for (int sim = 0; sim < stride; sim++) anyActive |= RegionOf(sim) >= 0;
+
+                for (int sim = 0; sim < stride; sim++)
+                {
+                    int r = RegionOf(sim);
+                    if (r < 0 && sim == grid.SentinelCellIndex && anyActive) r = outdoors;
+                    float danger = r >= 0 ? met.DangerLevels[r] : 0f;
+                    Assert.That(met.CellDangerLevels[sim], Is.EqualTo(danger), $"step {step} cell {sim} danger");
+                    sawDanger |= danger > 0f;
+                    for (int h = 0; h < MetabolismState.PhysicalHazardCount; h++)
+                        Assert.That(met.CellPhysicalHazardLevels[h * stride + sim],
+                            Is.EqualTo(r >= 0 ? met.PhysicalHazardLevels[h * regions + r] : 0f), $"step {step} cell {sim} hazard {h}");
+                }
+                for (int i = stride; i < met.CellDangerLevels.Length; i++)
+                    Assert.That(met.CellDangerLevels[i], Is.EqualTo(0f), $"step {step} unused slot {i}");
+            }
+            Assert.That(sawDanger, "Control: some cell reported danger");
+        }
+        finally
+        {
+            grid.AmbientEnvironment.Dispose();
+            grid.Dispose();
+            manager.ExchangerBuffer.Dispose();
+            manager.Metabolism.Dispose();
+            manager.Dispose();
+        }
+    }
+
     private sealed class StubMetabolizer : IMetabolizer
     {
         public int Position { get; }

@@ -12,6 +12,7 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<int> ActiveTicks;
     public NativeArray<int> EquilibriumTicks;
     public NativeList<int> ActiveIndices;
+    /// <summary>No longer filled. Kept because benchmark snapshots look every field up by name.</summary>
     public NativeList<int> ActiveCellIndices;
     public NativeArray<int> RegionToRoomID;
     public NativeArray<int> RegionToRoomIndex; // Dense index for Room aggregation [0..NumRooms-1]

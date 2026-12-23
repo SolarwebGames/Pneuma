@@ -21,9 +21,6 @@ namespace SolarWeb.Pneuma.Simulation
       // corrosion) act on buildings too, and a map with nobody breathing on it still corrodes. With zero
       // batches the jobs only fill PhysicalHazardLevels; their per-batch loops run zero times.
 
-      // Reset cell-level danger buffers before sync to prevent stale values from inactive cells persisting.
-      manager.Metabolism.ClearCellDangerBuffers((int)System.Math.Min(int.MaxValue, (long)manager.Metabolism.PawnBatchCount * State.Stride + 1));
-
       var handle = new ComputeMetabolismDanger
       {
         ActiveRegionIndices = State.RegionStates.ActiveIndices.AsDeferredJobArray(),
@@ -51,13 +48,23 @@ namespace SolarWeb.Pneuma.Simulation
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,
-        UpdateBiological = updateBiological
+        UpdateBiological = updateBiological,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs
       }.ScheduleOrRun(State.RegionStates.ActiveIndices, 64, dependency);
 
-      // Map region-level danger results to cell-level buffers for UI and pathfinding
-      var syncHandle = new SyncRegionDangerToCells
+      // With nothing breathing on the map no cell-level danger is published at all.
+      if (manager.Metabolism.Batches.Count == 0)
       {
-        ActiveCellIndices = State.RegionStates.ActiveCellIndices.AsDeferredJobArray(),
+        manager.Metabolism.ClearCellDangerBuffers(0);
+        return AtmosphereManager.CompleteIfNeeded(handle);
+      }
+
+      // Map region-level danger results to cell-level buffers for UI and pathfinding. The job writes
+      // every cell of every live batch row, zero for cells of inactive regions, so nothing is cleared first.
+      manager.Metabolism.PrepareCellDangerWrite((int)System.Math.Min(int.MaxValue, (long)manager.Metabolism.PawnBatchCount * State.Stride));
+      var syncJob = new SyncRegionDangerToCells
+      {
+        IsActive = State.RegionStates.IsActive,
         SimToWorldIndex = State.GridLookups.SimToWorldIndex,
         WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
         DangerLevels = manager.Metabolism.DangerLevels,
@@ -69,7 +76,9 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStride = State.RegionStride,
         SentinelRegionIndex = State.SentinelRegionIndex,
         SentinelCellIndex = State.SentinelCellIndex
-      }.ScheduleOrRun(State.RegionStates.ActiveCellIndices, 64, handle);
+      };
+      var syncHandle = syncJob.ScheduleOrRunBatch(State.Stride, SyncRegionDangerToCells.MaxBatch, handle);
+      syncHandle = new SyncSentinelCellDanger { Cells = syncJob }.ScheduleOrRun(syncHandle);
 
       return AtmosphereManager.CompleteIfNeeded(syncHandle);
     }

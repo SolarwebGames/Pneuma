@@ -98,7 +98,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
         SkipQuiescentFaces = manager.SkipQuiescentFaces,
         ActiveTicks = State.RegionStates.ActiveTicks,
-        GasPresentMask = manager.RegionPhysics.GasPresentMask,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs,
       };
 
       var handle = job.ScheduleOrRunBatch(State.RegionFaceBuffer.TotalFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);
@@ -137,7 +137,7 @@ namespace SolarWeb.Pneuma.Simulation
         PendingCondensedArrivingJK = State.RegionPhysicsBuffer.PendingCondensedArrivingJK,
         PendingCondensedCapacityDeltaJK = State.RegionPhysicsBuffer.PendingCondensedCapacityDeltaJK,
         LiquidPumpWorkJ = State.RegionPhysicsBuffer.LiquidPumpWorkJ,
-        GasPresentMask = manager.RegionPhysics.GasPresentMask,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs,
         TimeStep = timeStep,
         FacePortDepthA = State.RegionFaceBuffer.FacePortDepthA,
         FacePortDepthB = State.RegionFaceBuffer.FacePortDepthB,
@@ -240,7 +240,7 @@ namespace SolarWeb.Pneuma.Simulation
         CondensableGasCount = manager.GasRegistry.GasData.CondensableGasCount,
         GasCount = State.GasCount,
         RegionStride = State.RegionStride,
-        GasPresentMask = manager.RegionPhysics.GasPresentMask,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs,
       };
 
       // Every region that can hold gas, not the active list Ã¢â‚¬â€ see ApplyConservativeRegionFlux docs.

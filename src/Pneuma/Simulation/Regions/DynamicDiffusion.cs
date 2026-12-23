@@ -82,6 +82,7 @@ namespace SolarWeb.Pneuma.Simulation
         SentinelCellVolume = AtmosphereGrid.DefaultCellVolume,
         // Dynamic faces have no port depths, so only the sentinel's submergence applies here.
         SentinelSubmerged = State.SentinelSubmerged,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs,
       };
 
       var handle = job.ScheduleOrRunBatch(dynFaceCount, ComputeRegionGasDiffusion.MaxBatch, dependency);
@@ -132,6 +133,7 @@ namespace SolarWeb.Pneuma.Simulation
         FaceStride = dynFaceCount,
         FaceCount = dynFaceCount,
         SkipCondensed = true,
+        GasPresentMask = manager.RegionPhysics.GasPresentMaskForJobs,
         SentinelIndex = State.SentinelRegionIndex
       };
       var gasHandle = accumulateJob.ScheduleOrRun(State.GasCount, 4, dependency);
