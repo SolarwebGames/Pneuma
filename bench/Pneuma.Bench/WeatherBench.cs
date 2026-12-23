@@ -18,7 +18,7 @@ namespace SolarWeb.Pneuma.Bench
 
     private static readonly string[] Formulas =
     {
-      "N2", "O2", "H2O", "CO2", "OS2", "Cl2", "CH4", "Ar", "NH3", "H2S", "CO", "H2", "He", "Ne", "N2O",
+      "N2", "O2", "H2O", "CO2", "O2S", "Cl2", "CH4", "Ar", "NH3", "H2S", "CO", "H2", "He", "Ne", "N2O",
       "NO2", "O3", "HCl", "HF", "SO3", "C2H6", "C2H2", "HCN", "Kr", "Xe", "CS2", "OCS", "PH3", "SiH4", "N2H4",
     };
 
@@ -37,7 +37,7 @@ namespace SolarWeb.Pneuma.Bench
       }, 1.3e8);
       planet.SetComposition(new Dictionary<string, double>
       {
-        ["N2"] = 0.70, ["CO2"] = 0.17, ["H2O"] = 0.03, ["OS2"] = 0.03, ["Cl2"] = 0.01, ["CH4"] = 0.03, ["Ar"] = 0.02, ["NH3"] = 0.01,
+        ["N2"] = 0.70, ["CO2"] = 0.17, ["H2O"] = 0.03, ["O2S"] = 0.03, ["Cl2"] = 0.01, ["CH4"] = 0.03, ["Ar"] = 0.02, ["NH3"] = 0.01,
       }, 60f);
 
       var sim = new PlanetaryWeatherSimulation(0xBEEF);

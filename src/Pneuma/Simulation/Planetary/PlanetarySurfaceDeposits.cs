@@ -8,7 +8,7 @@ namespace SolarWeb.Pneuma.Planetary
   {
     /// <summary>Rain and condensation (H2O). Evaporates back on the day side.</summary>
     public const string Water = "Water";
-    /// <summary>Sulfur dioxide washed out by rain (OS2).</summary>
+    /// <summary>Sulfur dioxide washed out by rain (O2S).</summary>
     public const string Sulfate = "Sulfate";
     /// <summary>Chlorine washed out or deposited by fog (Cl2).</summary>
     public const string Chloride = "Chloride";
@@ -26,7 +26,7 @@ namespace SolarWeb.Pneuma.Planetary
 
   /// <summary>
   /// What weather has deposited on the ground, per grid cell. Materials are keyed by name and tracked on
-  /// demand. Amounts are in moles of the gas that was removed from the air (e.g. Sulfate counts mol OS2),
+  /// demand. Amounts are in moles of the gas that was removed from the air (e.g. Sulfate counts mol O2S),
   /// so deposits and the planet's Weather ledger balance exactly.
   /// </summary>
   public sealed class PlanetarySurfaceDeposits
