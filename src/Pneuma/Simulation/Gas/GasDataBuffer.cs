@@ -83,6 +83,13 @@ namespace SolarWeb.Pneuma.Gas
     [ReadOnly] public NativeArray<float> UpperExplosiveLimit;
     [ReadOnly] public NativeArray<float> AutoIgnitionTemperature;
 
+    // Flame speed per fuel, fitted by CombustionChemistry (see FlameSpeed)
+    [ReadOnly] public NativeArray<float> BurningVelocity_ms;
+    [ReadOnly] public NativeArray<float> FlameReferenceTemperature_K;
+    [ReadOnly] public NativeArray<float> FlameActivation_K;
+    [ReadOnly] public NativeArray<float> RichLimitEquivalence;
+    [ReadOnly] public NativeArray<float> RichLimitLogFactor;
+
     [ReadOnly] public NativeArray<float> MeltingPoint_K;
 
     [ReadOnly] public NativeArray<float> AntoineA;
