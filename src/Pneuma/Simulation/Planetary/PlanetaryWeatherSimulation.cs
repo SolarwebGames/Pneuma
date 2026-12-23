@@ -601,25 +601,15 @@ namespace SolarWeb.Pneuma.Planetary
       if (Params.SurfaceWaterEvaporationTauDays <= 0 || Deposits.Total(PlanetaryDepositMaterials.Water) <= 0) return;
       var (subLat, subLon) = SubSolarPoint;
       double perSec = 1.0 / (Params.SurfaceWaterEvaporationTauDays * PlanetaryParams.SecondsPerDay);
-      var temps = Grid.TempAnomalyC;
-      double returned = 0;
-
-      for (int iLat = 0; iLat < PlanetaryAtmosphereGrid.LatCount; iLat++)
+      double returned = Deposits.RemoveShare(PlanetaryDepositMaterials.Water, (iLat, c) =>
       {
         float lat = PlanetaryAtmosphereGrid.CellLatRad(iLat);
-        for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
-        {
-          int c = PlanetaryAtmosphereGrid.CellIndex(iLat, iLon);
-          double water = Deposits.At(PlanetaryDepositMaterials.Water, c);
-          if (water <= 0) continue;
-          float sun = PlanetarySun.Insolation(lat, PlanetaryAtmosphereGrid.CellLonRad(iLon), subLat, subLon);
-          if (sun <= 0f) continue;
-          float warmth = Math.Clamp(1f + temps[c] / 15f, 0.3f, 2f);
-          float dryGround = 1f - (Surface?.Ice[c] ?? 0f);
-          double rate = Math.Min(1.0, sun * warmth * dryGround * perSec * dtSeconds);
-          returned += Deposits.Remove(PlanetaryDepositMaterials.Water, c, water * rate);
-        }
-      }
+        float sun = PlanetarySun.Insolation(lat, PlanetaryAtmosphereGrid.CellLonRad(c - iLat * PlanetaryAtmosphereGrid.LonCount), subLat, subLon);
+        if (sun <= 0f) return 0;
+        float warmth = Math.Clamp(1f + Grid.TempAnomalyC[c] / 15f, 0.3f, 2f);
+        float dryGround = 1f - (Surface?.Ice[c] ?? 0f);
+        return Math.Min(1.0, sun * warmth * dryGround * perSec * dtSeconds);
+      });
       if (returned > 0) planet.ApplyDelta("H2O", returned, PlanetaryAtmosphere.LedgerWeather);
     }
 

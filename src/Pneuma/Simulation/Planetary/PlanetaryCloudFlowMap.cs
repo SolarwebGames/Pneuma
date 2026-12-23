@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 
 namespace SolarWeb.Pneuma.Planetary
 {
@@ -62,11 +63,8 @@ namespace SolarWeb.Pneuma.Planetary
     {
       double dt = grid.LastStepSeconds;
       if (dt <= 0) return;
-      var depLat = grid.DepartureLat;
-      var depLon = grid.DepartureLon;
-
-      Advect(ref mapA, depLat, depLon);
-      Advect(ref mapB, depLat, depLon);
+      Advect(ref mapA, grid);
+      Advect(ref mapB, grid);
 
       ageA += dt;
       if (ageA >= PeriodSeconds) { ResetMap(mapA); ageA %= PeriodSeconds; }
@@ -74,19 +72,26 @@ namespace SolarWeb.Pneuma.Planetary
       if (ageB >= PeriodSeconds) { ResetMap(mapB); ageB %= PeriodSeconds; }
     }
 
-    private void Advect(ref float[] map, ReadOnlySpan<float> depLat, ReadOnlySpan<float> depLon)
+    private void Advect(ref float[] map, PlanetaryAtmosphereGrid grid)
     {
+      var src = map;
       var dst = scratch;
-      for (int ci = 0; ci < CellCount; ci++)
+      // Rows write disjoint cells of dst and only read src, so they run in parallel with bit-identical results.
+      Parallel.For(0, LatCount, PlanetaryAtmosphereGrid.RowParallelOptions, iLat =>
       {
-        Sample(map, depLat[ci], depLon[ci], out float x, out float y, out float z);
-        float len = MathF.Sqrt(x * x + y * y + z * z);
-        float inv = len > 1e-6f ? 1f / len : 0f;
-        dst[ci * 3] = x * inv;
-        dst[ci * 3 + 1] = y * inv;
-        dst[ci * 3 + 2] = z * inv;
-      }
-      scratch = map;
+        var depLat = grid.DepartureLat;
+        var depLon = grid.DepartureLon;
+        for (int ci = iLat * LonCount, end = ci + LonCount; ci < end; ci++)
+        {
+          Sample(src, depLat[ci], depLon[ci], out float x, out float y, out float z);
+          float len = MathF.Sqrt(x * x + y * y + z * z);
+          float inv = len > 1e-6f ? 1f / len : 0f;
+          dst[ci * 3] = x * inv;
+          dst[ci * 3 + 1] = y * inv;
+          dst[ci * 3 + 2] = z * inv;
+        }
+      });
+      scratch = src;
       map = dst;
     }
 

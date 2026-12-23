@@ -678,7 +678,8 @@ namespace SolarWeb.Pneuma.Planetary
       float breakupK = 1f - MathF.Exp((float)(-dtDays / 0.30));
       float rainK = 1f - MathF.Exp((float)(-dtDays / 0.38));
 
-      for (int iLat = 0; iLat < LatCount; iLat++)
+      // Each cell reads and writes only its own slot, so rows run in parallel with bit-identical results.
+      Parallel.For(0, LatCount, RowParallelOptions, iLat =>
       {
         float sinLat = SinLatTable[iLat];
         float cosLat = CosLatTable[iLat];
@@ -777,7 +778,7 @@ namespace SolarWeb.Pneuma.Planetary
           cloudDensity[ci] = Math.Clamp(cStrat, 0f, 1f);
           convectiveCloud[ci] = Math.Clamp(cConv, 0f, 1f);
         }
-      }
+      });
     }
 
     private void ApplyFrontalForcing(IReadOnlyList<PlanetaryWeatherSystem> systems, in PlanetaryWeatherIndices idx, double dtSeconds)
@@ -1117,7 +1118,7 @@ namespace SolarWeb.Pneuma.Planetary
       set => RowParallelOptions.MaxDegreeOfParallelism = value == 0 ? -1 : value;
     }
 
-    private static readonly ParallelOptions RowParallelOptions = new();
+    internal static readonly ParallelOptions RowParallelOptions = new();
 
     private int[] liveGasSlots = Array.Empty<int>();
     private int liveGasCount;

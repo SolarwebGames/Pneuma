@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace SolarWeb.Pneuma.Planetary
 {
@@ -37,6 +38,11 @@ namespace SolarWeb.Pneuma.Planetary
     private readonly Dictionary<string, int> slotByMaterial = new();
     private double[] moles = Array.Empty<double>();
     private readonly float[] weightScratch = new float[Cells];
+    // The system state weightScratch was computed for: a system usually lays several materials in one step.
+    private (float, float, float, float, float, float) weightKey;
+    private float weightTotal;
+    private bool weightsValid;
+    private readonly double[] removedScratch = new double[Cells];
 
     public IReadOnlyList<string> Materials => materials;
 
@@ -89,21 +95,7 @@ namespace SolarWeb.Pneuma.Planetary
       if (mol <= 0) return;
       int slot = Track(material);
 
-      float total = 0f;
-      for (int iLat = 0; iLat < PlanetaryAtmosphereGrid.LatCount; iLat++)
-      {
-        float lat = PlanetaryAtmosphereGrid.CellLatRad(iLat);
-        // Cells shrink toward the poles: weight by area (cos lat) so deposits per area follow influence.
-        float area = MathF.Cos(lat);
-        for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
-        {
-          int c = PlanetaryAtmosphereGrid.CellIndex(iLat, iLon);
-          float w = system.InfluenceAt(lat, PlanetaryAtmosphereGrid.CellLonRad(iLon)) * area;
-          weightScratch[c] = w;
-          total += w;
-        }
-      }
-
+      float total = UpdateWeights(system);
       if (total <= 0f)
       {
         moles[slot * Cells + PlanetarySurfaceMask.CellAt(system.LatitudeRad, system.LongitudeRad)] += mol;
@@ -111,6 +103,59 @@ namespace SolarWeb.Pneuma.Planetary
       }
       for (int c = 0; c < Cells; c++)
         if (weightScratch[c] > 0f) moles[slot * Cells + c] += mol * (weightScratch[c] / total);
+    }
+
+    /// <summary>
+    /// Fills <see cref="weightScratch"/> with the system's influence times cell area and returns the sum.
+    /// Rows are computed in parallel; the sum runs in cell order, so it does not depend on thread count.
+    /// </summary>
+    private float UpdateWeights(PlanetaryWeatherSystem system)
+    {
+      // Everything InfluenceAt reads.
+      var key = (system.LatitudeRad, system.LongitudeRad, system.AngularRadiusRad, system.AspectRatio, system.OrientationRad, system.Intensity);
+      if (weightsValid && key.Equals(weightKey)) return weightTotal;
+
+      Parallel.For(0, PlanetaryAtmosphereGrid.LatCount, PlanetaryAtmosphereGrid.RowParallelOptions, iLat =>
+      {
+        float lat = PlanetaryAtmosphereGrid.CellLatRad(iLat);
+        // Cells shrink toward the poles: weight by area (cos lat) so deposits per area follow influence.
+        float area = MathF.Cos(lat);
+        for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
+          weightScratch[PlanetaryAtmosphereGrid.CellIndex(iLat, iLon)] = system.InfluenceAt(lat, PlanetaryAtmosphereGrid.CellLonRad(iLon)) * area;
+      });
+
+      float total = 0f;
+      for (int c = 0; c < Cells; c++) total += weightScratch[c];
+      weightKey = key;
+      weightTotal = total;
+      weightsValid = true;
+      return total;
+    }
+
+    /// <summary>
+    /// Removes a share of a material from every cell that holds some; <paramref name="rate"/> gets the
+    /// latitude row and cell index and must be safe to call from several threads. Returns the moles
+    /// removed, summed in cell order so the result does not depend on thread count.
+    /// </summary>
+    internal double RemoveShare(string material, Func<int, int, double> rate)
+    {
+      if (!slotByMaterial.TryGetValue(material, out int slot)) return 0;
+      Parallel.For(0, PlanetaryAtmosphereGrid.LatCount, PlanetaryAtmosphereGrid.RowParallelOptions, iLat =>
+      {
+        for (int iLon = 0; iLon < PlanetaryAtmosphereGrid.LonCount; iLon++)
+        {
+          int c = PlanetaryAtmosphereGrid.CellIndex(iLat, iLon);
+          int k = slot * Cells + c;
+          double held = moles[k];
+          double mol = held > 0 ? held * rate(iLat, c) : 0;
+          double taken = mol > 0 ? Math.Min(mol, held) : 0;
+          moles[k] = held - taken;
+          removedScratch[c] = taken;
+        }
+      });
+      double removed = 0;
+      for (int c = 0; c < Cells; c++) removed += removedScratch[c];
+      return removed;
     }
 
     public PlanetarySurfaceDepositsState ExportState() => new()

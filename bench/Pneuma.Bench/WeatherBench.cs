@@ -59,6 +59,17 @@ namespace SolarWeb.Pneuma.Bench
       var lf = typeof(PlanetaryAtmosphereGrid).GetField("liveGasCount", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
       Console.WriteLine($"cores={Environment.ProcessorCount} liveGasFields={lf?.GetValue(sim.Grid)}");
       Console.WriteLine($"State hash: {Hash(sim):X16}");
+      Console.WriteLine($"Derived hash (deposits, precipitation, cloud flow): {DerivedHash(sim):X16}");
+    }
+
+    private static ulong DerivedHash(PlanetaryWeatherSimulation sim)
+    {
+      ulong h = 1469598103934665603UL;
+      void Mix(ReadOnlySpan<float> a) { foreach (byte b in System.Runtime.InteropServices.MemoryMarshal.AsBytes(a)) { h ^= b; h *= 1099511628211UL; } }
+      var deposits = sim.ExportState().Deposits;
+      foreach (double mol in deposits.Moles) { h ^= (ulong)BitConverter.DoubleToInt64Bits(mol); h *= 1099511628211UL; }
+      Mix(sim.Grid.PrecipitationRate); Mix(sim.CloudFlow.OriginA); Mix(sim.CloudFlow.OriginB);
+      return h;
     }
 
     private static ulong Hash(PlanetaryWeatherSimulation sim)

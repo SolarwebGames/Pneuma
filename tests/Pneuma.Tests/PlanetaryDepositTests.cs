@@ -147,4 +147,38 @@ public sealed class PlanetaryDepositTests
             Assert.That(restored.Deposits.Total(PlanetaryDepositMaterials.Water), Is.EqualTo(0));
         });
     }
+    [Test]
+    public void Weather_IsBitIdentical_OnOneThreadAndOnAll()
+    {
+        (PlanetaryWeatherState state, float[] rain, float[] cloudFlow) Run(int threads)
+        {
+            PlanetaryAtmosphereGrid.MaxParallelism = threads;
+            var planet = Planet(new() { ["N2"] = 0.75, ["O2"] = 0.21, ["H2O"] = 0.02, ["OS2"] = 0.015, ["Cl2"] = 0.005 });
+            var sim = new PlanetaryWeatherSimulation(21);
+            // Two fronts laying several materials each, so the shared influence field has to switch between them.
+            sim.SpawnSystemAt(PlanetaryWeatherKind.AcidRainFront, 0.4f, 0.2f, intensity: 0.9f, radiusRad: 0.4f, lifetimeDays: 5f);
+            sim.SpawnSystemAt(PlanetaryWeatherKind.AcidRainFront, -0.6f, 2.2f, intensity: 0.7f, radiusRad: 0.3f, lifetimeDays: 5f);
+            for (int i = 0; i < 200; i++) sim.Step(planet, 250 / 60.0);
+            return (sim.ExportState(), sim.Grid.PrecipitationRate.ToArray(), sim.CloudFlow.OriginA.ToArray());
+        }
+
+        int before = PlanetaryAtmosphereGrid.MaxParallelism;
+        try
+        {
+            var one = Run(1);
+            var all = Run(-1);
+            Assert.Multiple(() =>
+            {
+                Assert.That(one.state.Deposits!.Moles.Any(m => m > 0), "The scene must lay deposits to test them.");
+                Assert.That(all.state.Deposits!.Materials, Is.EqualTo(one.state.Deposits.Materials));
+                Assert.That(all.state.Deposits.Moles.AsSpan().SequenceEqual(one.state.Deposits.Moles), "deposits");
+                Assert.That(all.state.GridState!.Moisture.AsSpan().SequenceEqual(one.state.GridState!.Moisture), "moisture");
+                Assert.That(all.state.GridState.CloudDensity.AsSpan().SequenceEqual(one.state.GridState.CloudDensity), "clouds");
+                Assert.That(all.state.GridState.TempAnomalyC.AsSpan().SequenceEqual(one.state.GridState.TempAnomalyC), "temperature");
+                Assert.That(all.rain.AsSpan().SequenceEqual(one.rain), "precipitation");
+                Assert.That(all.cloudFlow.AsSpan().SequenceEqual(one.cloudFlow), "cloud flow");
+            });
+        }
+        finally { PlanetaryAtmosphereGrid.MaxParallelism = before; }
+    }
 }
