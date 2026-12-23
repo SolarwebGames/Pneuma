@@ -16,7 +16,7 @@ namespace SolarWeb.Pneuma.Planetary
     {
       ["CO2"] = 0.01f,
       ["CO"] = 0.0002f,
-      ["OS2"] = 0.00005f,
+      ["O2S"] = 0.00005f,
       ["H2S"] = 0.00002f, // 20 ppm, OSHA ceiling (Kalyphos BreathableAirLimits)
       ["H3N"] = 0.00005f, // 50 ppm, OSHA PEL
       ["CH4"] = 0.005f,
@@ -49,7 +49,7 @@ namespace SolarWeb.Pneuma.Planetary
       float oxygen = (float)System.Math.Min(1.0, planet.Fraction("O2") / MinO2Fraction);
       float polish = 0.5f * LogProgress(planet, "CO2")
         + 0.25f * (planet.Fraction("CO") < MaxTraceFractions["CO"] ? 1f : 0f)
-        + 0.25f * (planet.Fraction("OS2") < MaxTraceFractions["OS2"] ? 1f : 0f);
+        + 0.25f * (planet.Fraction("O2S") < MaxTraceFractions["O2S"] ? 1f : 0f);
       return 0.30f * detox + 0.20f * methane + 0.40f * oxygen + 0.10f * polish;
     }
 

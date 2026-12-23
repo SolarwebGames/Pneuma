@@ -190,7 +190,7 @@ namespace SolarWeb.Pneuma.Planetary
           SpawnWeight = idx => idx.AcidRainPotential * 1.8f,
           FrontTypeFor = roll => roll < 0.5f ? PlanetaryFrontType.ColdFront : PlanetaryFrontType.OccludedFront,
           PressureAnomalyPerIntensity = -8.0f,
-          PrimaryFormula = "OS2",
+          PrimaryFormula = "O2S",
           IsStorm = true,
           IsHazard = true,
           GridAffinity = PlanetaryGridAffinity.TemperatureContrast,
@@ -199,9 +199,9 @@ namespace SolarWeb.Pneuma.Planetary
           SamplePrecipitation = 0.8f,
           SampleAcid = 0.95f,
           SampleWind = 0.45f,
-          SampleGases = new[] { new PlanetaryWeatherGasEffect("OS2", 0.004f), new PlanetaryWeatherGasEffect("H2O", 0.005f) },
+          SampleGases = new[] { new PlanetaryWeatherGasEffect("O2S", 0.004f), new PlanetaryWeatherGasEffect("H2O", 0.005f) },
           GridCloudPush = 0.88f,
-          GridGases = new[] { new PlanetaryWeatherGasEffect("OS2", 0.006f), new PlanetaryWeatherGasEffect("H2O", 0.005f) },
+          GridGases = new[] { new PlanetaryWeatherGasEffect("O2S", 0.006f), new PlanetaryWeatherGasEffect("H2O", 0.005f) },
           Feedback = AcidRainFeedback,
         },
         new()
@@ -272,7 +272,7 @@ namespace SolarWeb.Pneuma.Planetary
           SampleLightning = 0.95f,
           GridCloudPush = 0.65f,
           // Combustion products drift downwind.
-          GridGases = new[] { new PlanetaryWeatherGasEffect("OS2", 0.004f), new PlanetaryWeatherGasEffect("CO2", 0.004f) },
+          GridGases = new[] { new PlanetaryWeatherGasEffect("O2S", 0.004f), new PlanetaryWeatherGasEffect("CO2", 0.004f) },
           Feedback = SkyfireFeedback,
         },
         new()
@@ -347,9 +347,9 @@ namespace SolarWeb.Pneuma.Planetary
 
     private static void AcidRainFeedback(PlanetaryWeatherFeedbackContext c)
     {
-      // Wet deposition scrubs SO2 (OS2), Cl2, and H2O out of the sky.
+      // Wet deposition scrubs SO2 (O2S), Cl2, and H2O out of the sky.
       var planet = c.Planet; var p = c.Params; double k = c.AreaScale * c.DtSeconds;
-      c.RainOut("OS2", PlanetaryDepositMaterials.Sulfate, Math.Min(planet.MolesOf("OS2") * 0.25, p.AcidRainSO2ScrubMolPerSec * k));
+      c.RainOut("O2S", PlanetaryDepositMaterials.Sulfate, Math.Min(planet.MolesOf("O2S") * 0.25, p.AcidRainSO2ScrubMolPerSec * k));
       c.RainOut("Cl2", PlanetaryDepositMaterials.Chloride, Math.Min(planet.MolesOf("Cl2") * 0.25, p.AcidRainCl2ScrubMolPerSec * k));
       c.RainOut("H2O", PlanetaryDepositMaterials.Water, Math.Min(planet.MolesOf("H2O") * 0.1, p.AcidRainH2OScrubMolPerSec * k));
     }
@@ -365,7 +365,7 @@ namespace SolarWeb.Pneuma.Planetary
         double excess = (h2oFrac - h2oCanon) * planet.TotalMol;
         c.RainOut("H2O", PlanetaryDepositMaterials.Water, Math.Min(excess * 0.25, p.WaterCycloneCondenseMolPerSec * k));
       }
-      c.RainOut("OS2", PlanetaryDepositMaterials.Sulfate, Math.Min(planet.MolesOf("OS2") * 0.1, p.WaterCycloneWashoutMolPerSec * k));
+      c.RainOut("O2S", PlanetaryDepositMaterials.Sulfate, Math.Min(planet.MolesOf("O2S") * 0.1, p.WaterCycloneWashoutMolPerSec * k));
     }
 
     private static void SulfideDustFeedback(PlanetaryWeatherFeedbackContext c)
@@ -383,7 +383,7 @@ namespace SolarWeb.Pneuma.Planetary
 
     private static void SkyfireFeedback(PlanetaryWeatherFeedbackContext c)
     {
-      // Dry lightning in a flammable atmosphere burns fuel + O2 into CO2/OS2/H2O.
+      // Dry lightning in a flammable atmosphere burns fuel + O2 into CO2/O2S/H2O.
       var planet = c.Planet;
       float risk = planet.FlammabilityRisk();
       if (risk <= 0.15f) return;
