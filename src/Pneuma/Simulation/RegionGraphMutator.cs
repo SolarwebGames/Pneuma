@@ -117,6 +117,9 @@ namespace SolarWeb.Pneuma.Simulation
       for (int slot = 0; slot < AtmosphereGrid.MaxDynRegions; slot++)
       {
         if (State.DynamicRegions.Parent[slot] < 0) continue;
+        // A save keeps the grid, and plume cells are saved on their own (OutdoorGasSimulator.Capture),
+        // so they stay. A rebuild replaces the grid: the simulator has captured them by now.
+        if (!discardPendingSplits && State.DynamicRegions.Outdoor[slot] == 1) continue;
         AbsorbRegion(State.DynamicRegionPoolStart + slot);
       }
 
@@ -181,8 +184,11 @@ namespace SolarWeb.Pneuma.Simulation
 
       // A cell already carved into the pool must not be claimed a second time — the second region
       // would overwrite WorldToRegionIndex and orphan the first, stranding its gas until a rebuild.
+      // Open air is the exception: a plume passing through an open door gives way to the doorway.
       int existingReg = State.GridLookups.WorldToRegionIndex[worldIdx];
-      if (existingReg >= State.DynamicRegionPoolStart && existingReg < State.SentinelRegionIndex)
+      if (State.IsOutdoorRegion(existingReg))
+        ReleaseOutdoor(existingReg);
+      else if (existingReg >= State.DynamicRegionPoolStart && existingReg < State.SentinelRegionIndex)
         return -1;
 
       if (State.DynRegionCount >= AtmosphereGrid.MaxDynRegions - 1)
@@ -503,6 +509,12 @@ namespace SolarWeb.Pneuma.Simulation
         return;
       }
 
+      if (parentRegIdx == State.SentinelRegionIndex)
+      {
+        manager.OutdoorGas.Emit(worldIdx, req.GasId, req.AmountUMol, req.TemperatureK);
+        return;
+      }
+
       if (parentRegIdx >= State.SimRegionCount)
         return;
 
@@ -697,6 +709,7 @@ namespace SolarWeb.Pneuma.Simulation
           {
             int neighborWorldIdx = State.GridLookups.SimToWorldIndex[neighborSimIdx];
             neighborRegIdx = State.GridLookups.WorldToRegionIndex[neighborWorldIdx];
+            if (State.IsOutdoorRegion(neighborRegIdx)) neighborRegIdx = State.SentinelRegionIndex;
           }
 
           // A neighbor cell in unmapped/vacuum space (e.g. a breach cell adjacent to open
@@ -1348,6 +1361,12 @@ namespace SolarWeb.Pneuma.Simulation
       if (parentRegIdx < 0)
         return; // already merged or slot was never allocated
 
+      if (State.DynamicRegions.Outdoor[slot] == 1)
+      {
+        ReleaseOutdoor(dynRegIdx);
+        return;
+      }
+
       int worldIdx = State.DynamicRegions.WorldIdx[slot];
 
       // A detached region (SplitDetached) borrowed both volume and gas from the rooms it opens
@@ -1491,6 +1510,108 @@ namespace SolarWeb.Pneuma.Simulation
         RegionStructureAggregator.RecomputeRegion(State, parentRegIdx);
       }
 
+      State.DynRegionCount = Math.Max(0, State.DynRegionCount - 1);
+    }
+
+    // ── Open air ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Gives an outdoor cell a region of its own, empty, for OutdoorGasSimulator to fill. Returns the
+    /// region index, or -1 when the cell is not open air or the pool is full.
+    /// </summary>
+    internal int CreateOutdoor(int worldIdx)
+    {
+      if (State.GridLookups.WorldToRegionIndex[worldIdx] != State.SentinelRegionIndex) return -1;
+      if (State.DynRegionCount >= AtmosphereGrid.MaxDynRegions - 1) return -1;
+      int slot = FindFreeSlot();
+      if (slot == -1) return -1;
+
+      int region = State.DynamicRegionPoolStart + slot;
+      int sentinel = State.SentinelRegionIndex;
+      var phys = State.RegionPhysicsBuffer;
+      float ambientK = State.AmbientEnvironment.TemperatureK;
+
+      SeedDerivedThermal(region, sentinel);
+      phys.MaxPressureKpa[region] = float.MaxValue;
+      phys.RegionVolumes[region] = AtmosphereGrid.DefaultCellVolume;
+      phys.TemperatureK[region] = ambientK;
+      phys.PreviousTemperatureK[region] = ambientK;
+      phys.EnclosingTemperatureK[region] = ambientK;
+      phys.PreviousEnclosingTemperatureK[region] = ambientK;
+      phys.InternalMassTemperatureK[region] = ambientK;
+      phys.PreviousInternalMassTemperatureK[region] = ambientK;
+      phys.EnclosingThermalCapacity[region] = 0f;
+      phys.EnclosingThermalConductance[region] = 0f;
+      phys.InternalMassThermalCapacity[region] = 0f;
+      phys.InternalMassThermalConductance[region] = 0f;
+      phys.RetainsLiquidPool[region] = 0;
+      phys.SettledCondensate[region] = 1; // what condenses falls to the ground
+      phys.Floodable[region] = 0;
+
+      State.RegionStates.IsActive[region] = true;
+      State.RegionStates.ActiveTicks[region] = HysteresisTicks;
+      State.RegionStates.EquilibriumTicks[region] = 0;
+      State.RegionStates.IsBurning[region] = false;
+      State.RegionStates.BurnIntensity[region] = 0f;
+      State.RegionStates.FlameFrontSpeed[region] = 0f;
+      State.RegionStates.RegionToRoomIndex[region] = -1;
+      State.RegionStates.RegionToRoomID[region] = -1;
+
+      State.GridLookups.WorldToRegionIndex[worldIdx] = region;
+      State.DynamicRegions.Parent[slot] = sentinel;
+      State.DynamicRegions.WorldIdx[slot] = worldIdx;
+      State.DynamicRegions.FaceStart[slot] = 0;
+      State.DynamicRegions.FaceCount[slot] = 0;
+      State.DynamicRegions.Detached[slot] = 1;
+      State.DynamicRegions.Outdoor[slot] = 1;
+      MarkSlotLive(slot);
+      return region;
+    }
+
+    /// <summary>Returns a plume cell to plain open air. Whatever it held is the wind's now.</summary>
+    internal void ReleaseOutdoor(int region)
+    {
+      int slot = region - State.DynamicRegionPoolStart;
+      int worldIdx = State.DynamicRegions.WorldIdx[slot];
+      if (worldIdx >= 0 && State.GridLookups.WorldToRegionIndex[worldIdx] == region)
+        State.GridLookups.WorldToRegionIndex[worldIdx] = State.SentinelRegionIndex;
+
+      var phys = State.RegionPhysicsBuffer;
+      for (int g = 0; g < State.GasCount; g++)
+      {
+        State.RegionGasComposition.uMoles[State.GetRegionUMoleIndex(g, region)] = 0;
+        phys.MolarFractions[g * State.RegionStride + region] = 0f;
+      }
+      ClearCondensed(region);
+      State.RegionGasComposition.TotalUMoles[region] = 0;
+      State.RegionGasComposition.PressureKpa[region] = 0f;
+      State.RegionGasComposition.PreviousPressureKpa[region] = 0f;
+      State.RegionGasComposition.InvTotalUMoles[region] = 0f;
+
+      phys.RegionVolumes[region] = 0f;
+      phys.AverageMolarMass[region] = 28.97f; // what the sync writes for an empty region
+      phys.TemperatureK[region] = 0f;
+      phys.PreviousTemperatureK[region] = 0f;
+      phys.EnclosingTemperatureK[region] = 0f;
+      phys.PreviousEnclosingTemperatureK[region] = 0f;
+      phys.InternalMassTemperatureK[region] = 0f;
+      phys.PreviousInternalMassTemperatureK[region] = 0f;
+      phys.SettledCondensate[region] = 0;
+      if (phys.CondensedHeatCapacity.IsCreated) phys.CondensedHeatCapacity[region] = 0f;
+
+      State.RegionStates.IsActive[region] = false;
+      State.RegionStates.IsBurning[region] = false;
+      State.RegionStates.BurnIntensity[region] = 0f;
+      State.RegionStates.FlameFrontSpeed[region] = 0f;
+      State.RegionStates.ActiveTicks[region] = 0;
+      State.RegionStates.EquilibriumTicks[region] = 0;
+
+      State.DynamicRegions.Parent[slot] = -1;
+      State.DynamicRegions.WorldIdx[slot] = -1;
+      State.DynamicRegions.Detached[slot] = 0;
+      State.DynamicRegions.Outdoor[slot] = 0;
+      while (State.DynRegionHighWater > 0 && State.DynamicRegions.Parent[State.DynRegionHighWater - 1] < 0)
+        State.DynRegionHighWater--;
       State.DynRegionCount = Math.Max(0, State.DynRegionCount - 1);
     }
 

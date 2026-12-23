@@ -17,6 +17,13 @@ namespace SolarWeb.Pneuma.Grid
     // back and must return WorldToRegionIndex to the sentinel rather than to the donor.
     public NativeArray<byte> Detached;
 
+    /// <summary>
+    /// 1 for a cell of open air holding a plume (OutdoorGasSimulator). It has no faces and no donor:
+    /// Parent is the sentinel, and the simulator alone moves its gas. Detached is set as well, so
+    /// everything that skips regions without a room of their own skips these too.
+    /// </summary>
+    public NativeArray<byte> Outdoor;
+
     // Fixed-capacity lists rather than NativeQueue: written via ParallelWriter.AddNoResize from
     // Burst jobs, drained/Cleared once per tick on the main thread. See AtmosphereEvents.cs for why.
     public NativeList<int> MergeQueue;
@@ -41,6 +48,7 @@ namespace SolarWeb.Pneuma.Grid
       FaceStart = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
       FaceCount = new NativeArray<int>(maxDynRegions, Allocator.Persistent);
       Detached = new NativeArray<byte>(maxDynRegions, Allocator.Persistent);
+      Outdoor = new NativeArray<byte>(maxDynRegions, Allocator.Persistent);
 
       // At most one merge request per dynamic region slot.
       MergeQueue = new NativeList<int>(maxDynRegions, Allocator.Persistent);
@@ -70,6 +78,7 @@ namespace SolarWeb.Pneuma.Grid
       if (FaceStart.IsCreated) FaceStart.Dispose();
       if (FaceCount.IsCreated) FaceCount.Dispose();
       if (Detached.IsCreated) Detached.Dispose();
+      if (Outdoor.IsCreated) Outdoor.Dispose();
 
       if (MergeQueue.IsCreated) MergeQueue.Dispose();
       if (PendingSplitWorldIndices.IsCreated) PendingSplitWorldIndices.Dispose();

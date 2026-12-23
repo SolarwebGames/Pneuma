@@ -18,6 +18,7 @@ Pneuma is a high-performance atmospheric simulation system designed for complex 
 The simulation operates on a region-based graph for efficient macro-scale transport while supporting cell-level precision through dynamic region splitting — any cell can split out of its static region for localized fidelity. Key physical processes and subsystems include:
 
 - **Gas & Condensed-Phase Transport**: Pressure- and concentration-driven diffusion, buoyancy-driven convection, eddy mixing, expansion cooling, forced-air advection, and liquid/solute transport across pipes and regions.
+- **Outdoor Plumes**: Gas that leaves the map stays in the open air as a plume carried by wind, eddies and buoyancy until it is indistinguishable from ambient (`AtmosphereManager.OutdoorGas`; off until the host sets `Enabled`).
 - **Thermal Transfer**: Structural heat capacity, radiative heat transfer across region faces and to vacuum, and thermostatted heat-source appliances (`SetHeatSource` / `EnqueueHeat`).
 - **Phase Transitions**: Condensation, evaporation, freezing, and solute solubility within vessels and atmospheric regions.
 - **Combustion**: Multi-gas chemical reactions with thermal energy release and byproduct production. Burn rate follows a flame front crossing the region, from each fuel's measured burning velocity, the mixture and the region's size.

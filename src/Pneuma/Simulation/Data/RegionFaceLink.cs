@@ -68,6 +68,12 @@ namespace SolarWeb.Pneuma.Data
 		public float PortDepthB = 0f;
 		public float MaxPressureDeltaKpa = float.MaxValue;
 
+		/// <summary>
+		/// World cell this face opens at when one side is the outdoors and the face has no wall links
+		/// to walk (an outdoor pipe vent); -1 otherwise. Gas leaving through it appears there.
+		/// </summary>
+		public int OutdoorWorldIndex = -1;
+
 		public float WindExposureX = 0f;
 		public float WindExposureZ = 0f;
 

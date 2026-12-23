@@ -96,6 +96,25 @@ namespace SolarWeb.Pneuma.Grid
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int GetRegionUMoleIndex(int gasIndex, int regionSimIndex) => (gasIndex * RegionStride) + regionSimIndex;
 
+    /// <summary>
+    /// World cell each static face to the outdoors opens at, for faces with no wall links to walk
+    /// (an outdoor pipe vent). Set from RegionFaceLink.OutdoorWorldIndex by AtmosphereGridBuilder.
+    /// </summary>
+    public readonly System.Collections.Generic.Dictionary<int, int> FaceOutletCells = new();
+
+    /// <summary>
+    /// True for a cell of open air holding a plume. Such a region is outdoors: code asking "is this a
+    /// room?" by comparing against <see cref="SentinelRegionIndex"/> has to ask this as well.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsOutdoorRegion(int regionIdx) =>
+      regionIdx >= DynamicRegionPoolStart && regionIdx < SentinelRegionIndex
+      && DynamicRegions.Outdoor.IsCreated && DynamicRegions.Outdoor[regionIdx - DynamicRegionPoolStart] == 1;
+
+    /// <summary>True for the sentinel and for plume cells: anywhere under open air.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsOutdoors(int regionIdx) => regionIdx == SentinelRegionIndex || IsOutdoorRegion(regionIdx);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int GetSimIndex(int worldIdx)
     {
