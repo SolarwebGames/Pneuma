@@ -56,6 +56,7 @@ namespace SolarWeb.Pneuma.Logging
     FanJetField,
     ResolvePumpRates,
     CountOpenFaces,
+    OutdoorGas,
     Count
   }
 

@@ -24,6 +24,8 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
   public struct DetectDynamicRegionEquilibrium : IJob
   {
     [ReadOnly] public NativeArray<int> DynRegionParent;
+    /// <summary>Per slot, 1 for a plume cell: OutdoorGasSimulator decides when it has dispersed.</summary>
+    [ReadOnly] public NativeArray<byte> DynRegionOutdoor;
 
     // Region physics
     [ReadOnly] public NativeArray<float> PressureKpa;
@@ -52,7 +54,7 @@ namespace SolarWeb.Pneuma.Jobs.Diffusion
       for (int slot = 0; slot < MaxDynRegions; slot++)
       {
         int parentRegIdx = DynRegionParent[slot];
-        if (parentRegIdx < 0)
+        if (parentRegIdx < 0 || DynRegionOutdoor[slot] == 1)
           continue;
 
         int dynRegIdx = DynamicRegionPoolStart + slot;

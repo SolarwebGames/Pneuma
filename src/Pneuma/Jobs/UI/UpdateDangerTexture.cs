@@ -14,6 +14,14 @@ namespace SolarWeb.Pneuma.Jobs.UI
     [ReadOnly] public NativeArray<Color32> ColorLookupTable;
     public NativeArray<Color32> OutPixels;
 
+    /// <summary>Plume cells have no simulated cell of their own: their danger is read per region.</summary>
+    [ReadOnly] public NativeArray<int> WorldToRegionIndex;
+    [ReadOnly] public NativeArray<byte> DynRegionOutdoor;
+    [ReadOnly] public NativeArray<float> RegionDangerLevels; // batchIdx * RegionStride + region
+    public int DynamicRegionPoolStart;
+    public int SentinelRegionIndex;
+    public int RegionStride;
+
     public int SelectedBatchIdx;
     public int Stride;
     public int SentinelCellIndex;
@@ -46,6 +54,14 @@ namespace SolarWeb.Pneuma.Jobs.UI
       }
 
       float danger = CellDangerLevels[bufferIdx];
+
+      int region = i < WorldToRegionIndex.Length ? WorldToRegionIndex[i] : -1;
+      if (region >= DynamicRegionPoolStart && region < SentinelRegionIndex
+          && DynRegionOutdoor[region - DynamicRegionPoolStart] == 1)
+      {
+        int regionDangerIdx = SelectedBatchIdx * RegionStride + region;
+        if (regionDangerIdx < RegionDangerLevels.Length) danger = RegionDangerLevels[regionDangerIdx];
+      }
 
       // Map danger to LUT index (0 to 255)
       int lutIndex = (int)math.round(math.saturate(danger) * (ColorLookupTable.Length - 1));
