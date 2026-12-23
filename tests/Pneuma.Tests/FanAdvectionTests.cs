@@ -99,6 +99,60 @@ namespace SolarWeb.Pneuma.Tests
       Assert.Greater(manager.FanJetField.CellFanVelocity[1 * 10 + 6].x, 0.5f, "Jet must pass through open doorway.");
     }
 
+    /// <summary>
+    /// Only cells the last jets reached are zeroed. After walls, pressure and the fan list change, the
+    /// field and the region air speed must equal, bit for bit, those of a sim that never saw the earlier jets.
+    /// </summary>
+    [Test]
+    public void JetField_LeavesNothingBehind_WhenWallsPressureAndFansChange()
+    {
+      using var used = CreateOpenMapSim(width: 30, height: 9, out var grid);
+      used.FanJetField.AddFan(Blower(4 * 30 + 1, new float2(1f, 0f)));
+      used.FanJetField.AddFan(Blower(1 * 30 + 15, new float2(0f, 1f)));
+      used.Tick(Dt);
+      Assert.Greater(used.FanJetField.CellFanVelocity[4 * 30 + 9].x, 0f, "Control: the first jet reaches x=9");
+
+      // A wall cuts the first jet short.
+      used.WindMap.BlocksWind[4 * 30 + 5] = 1;
+      used.WindMap.MarkDirty(4 * 30 + 5);
+      used.Tick(Dt);
+
+      // Vacuum stops every jet without anything marking the field dirty.
+      var moles = grid.RegionGasComposition.uMoles.ToArray();
+      for (int g = 0; g < grid.GasCount; g++) grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(g, 0)] = 0;
+      used.Tick(Dt);
+      for (int i = 0; i < used.FanJetField.CellFanVelocity.Length; i++)
+        Assert.AreEqual(0f, math.lengthsq(used.FanJetField.CellFanVelocity[i]), $"Cell {i} must be still in vacuum.");
+      for (int g = 0; g < grid.GasCount; g++)
+        grid.RegionGasComposition.uMoles[grid.GetRegionUMoleIndex(g, 0)] = moles[grid.GetRegionUMoleIndex(g, 0)];
+
+      // One new fan replaces both.
+      var final = Blower(7 * 30 + 20, new float2(-1f, 0f));
+      used.FanJetField.SetFans(new[] { final });
+      used.Tick(Dt);
+
+      using var fresh = CreateOpenMapSim(width: 30, height: 9, out var freshGrid);
+      fresh.WindMap.BlocksWind[4 * 30 + 5] = 1;
+      fresh.WindMap.MarkDirty();
+      fresh.FanJetField.AddFan(final);
+      fresh.Tick(Dt);
+
+      Assert.That(used.FanJetField.CellFanVelocity.ToArray(), Is.EqualTo(fresh.FanJetField.CellFanVelocity.ToArray()));
+      Assert.AreEqual(freshGrid.RegionPhysicsBuffer.MeanAirSpeedMS[0], grid.RegionPhysicsBuffer.MeanAirSpeedMS[0]);
+      Assert.Greater(grid.RegionPhysicsBuffer.MeanAirSpeedMS[0], 0f, "Control: the final jet stirs the region");
+    }
+
+    private static FanSource Blower(int cell, float2 direction) => new FanSource
+    {
+      OriginWorldIdx = cell,
+      Direction = direction,
+      NozzleDiameterM = 0.85f,
+      ExitVelocityMS = 11.0f,
+      MaxRangeM = 12f,
+      SpreadingRate = FanJetMath.DefaultSpreadingRate,
+      CoreLengthFactor = FanJetMath.DefaultCoreLengthFactor
+    };
+
     [Test]
     public void CorridorLoop_DrivesDirectionalCirculation_AndConservesMassExactly()
     {

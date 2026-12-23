@@ -20,6 +20,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
   {
     public NativeList<FanSource> ActiveFans;
     public NativeArray<float2> CellFanVelocity;
+    private NativeArray<ulong> touchedCells;
     public NativeArray<float2> RegionFanDriftVel;
 
     private readonly AtmosphereManager manager;
@@ -39,13 +40,21 @@ namespace SolarWeb.Pneuma.Simulation.Environment
       int cellCount = manager.State.WorldCellCount;
       int regionStride = manager.State.RegionStride;
 
-      if (CellFanVelocity.IsCreated) CellFanVelocity.Dispose();
       if (RegionFanDriftVel.IsCreated) RegionFanDriftVel.Dispose();
       if (!ActiveFans.IsCreated) ActiveFans = new NativeList<FanSource>(16, Allocator.Persistent);
 
-      CellFanVelocity = new NativeArray<float2>(cellCount, Allocator.Persistent);
+      AllocateCells(cellCount);
       RegionFanDriftVel = new NativeArray<float2>(regionStride, Allocator.Persistent);
       fieldDirty = true;
+    }
+
+    /// <summary>The velocity field and its touched-cell bits always start zeroed together.</summary>
+    private void AllocateCells(int cellCount)
+    {
+      if (CellFanVelocity.IsCreated) CellFanVelocity.Dispose();
+      if (touchedCells.IsCreated) touchedCells.Dispose();
+      CellFanVelocity = new NativeArray<float2>(cellCount, Allocator.Persistent);
+      touchedCells = new NativeArray<ulong>((cellCount + 63) >> 6, Allocator.Persistent);
     }
 
     public void OnGridRebuilt()
@@ -54,8 +63,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
       int regionStride = manager.State.RegionStride;
       if (!CellFanVelocity.IsCreated || CellFanVelocity.Length != cellCount)
       {
-        if (CellFanVelocity.IsCreated) CellFanVelocity.Dispose();
-        CellFanVelocity = new NativeArray<float2>(cellCount, Allocator.Persistent);
+        AllocateCells(cellCount);
       }
       if (!RegionFanDriftVel.IsCreated || RegionFanDriftVel.Length != regionStride)
       {
@@ -120,6 +128,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
           PressureKpa = state.RegionGasComposition.PressureKpa,
           RegionVolumes = state.RegionPhysicsBuffer.RegionVolumes,
           CellFanVelocity = CellFanVelocity,
+          TouchedCells = touchedCells,
           RegionFanDriftVel = RegionFanDriftVel,
           MapWidth = state.MapWidth,
           MapHeight = state.MapHeight,
@@ -150,6 +159,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
         var regionSpeedJob = new AggregateRegionAirSpeedJob
         {
           CellFanVelocity = CellFanVelocity,
+          TouchedCells = touchedCells,
           WorldToRegionIndex = state.GridLookups.WorldToRegionIndex,
           RegionVolumes = state.RegionPhysicsBuffer.RegionVolumes,
           RegionMeanAirSpeedMS = state.RegionPhysicsBuffer.MeanAirSpeedMS,
@@ -188,6 +198,7 @@ namespace SolarWeb.Pneuma.Simulation.Environment
     {
       if (ActiveFans.IsCreated) ActiveFans.Dispose();
       if (CellFanVelocity.IsCreated) CellFanVelocity.Dispose();
+      if (touchedCells.IsCreated) touchedCells.Dispose();
       if (RegionFanDriftVel.IsCreated) RegionFanDriftVel.Dispose();
     }
   }

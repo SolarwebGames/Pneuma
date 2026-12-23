@@ -26,6 +26,11 @@ namespace SolarWeb.Pneuma.Jobs.Environment
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
     public NativeArray<float2> CellFanVelocity;
+    /// <summary>
+    /// One bit per world cell, set for each cell a jet reached. On entry it names the cells the last
+    /// run wrote; only those are zeroed, since jets cover a tiny part of a map.
+    /// </summary>
+    public NativeArray<ulong> TouchedCells;
     public NativeArray<float2> RegionFanDriftVel;
 
     public int MapWidth;
@@ -36,9 +41,13 @@ namespace SolarWeb.Pneuma.Jobs.Environment
     public void Execute()
     {
       int cellCount = CellFanVelocity.Length;
-      if (cellCount > 0)
+      for (int w = 0; w < TouchedCells.Length; w++)
       {
-        UnsafeUtility.MemClear(CellFanVelocity.GetUnsafePtr(), (long)cellCount * sizeof(float2));
+        ulong bits = TouchedCells[w];
+        if (bits == 0) continue;
+        TouchedCells[w] = 0;
+        for (; bits != 0; bits &= bits - 1)
+          CellFanVelocity[(w << 6) + math.tzcnt(bits)] = float2.zero;
       }
 
       int regLen = math.min(LiveRegionEnd, RegionFanDriftVel.Length);
@@ -99,6 +108,7 @@ namespace SolarWeb.Pneuma.Jobs.Environment
         if (uOrigin > 0f)
         {
           CellFanVelocity[fan.OriginWorldIdx] += dir * uOrigin;
+          TouchedCells[fan.OriginWorldIdx >> 6] |= 1UL << (fan.OriginWorldIdx & 63);
         }
 
         // Allow confined corridors to carry momentum up to 2x free-jet range (attenuated by Darcy-Weisbach friction).
@@ -153,6 +163,7 @@ namespace SolarWeb.Pneuma.Jobs.Environment
             if (uCell > 0f)
             {
               CellFanVelocity[targetIdx] += dir * uCell;
+              TouchedCells[targetIdx >> 6] |= 1UL << (targetIdx & 63);
               anyHitAtStep = true;
             }
           }
@@ -479,6 +490,8 @@ namespace SolarWeb.Pneuma.Jobs.Environment
   public unsafe struct AggregateRegionAirSpeedJob : IJob
   {
     [ReadOnly] public NativeArray<float2> CellFanVelocity;
+    /// <summary>Cells with a jet, from <see cref="ComputeCellFanVelocityJob.TouchedCells"/>; every other cell is still air.</summary>
+    [ReadOnly] public NativeArray<ulong> TouchedCells;
     [ReadOnly] public NativeArray<int> WorldToRegionIndex;
     [ReadOnly] public NativeArray<float> RegionVolumes;
 
@@ -500,15 +513,21 @@ namespace SolarWeb.Pneuma.Jobs.Environment
       }
 
       int cellCount = math.min(CellFanVelocity.Length, WorldToRegionIndex.Length);
-      for (int i = 0; i < cellCount; i++)
+      // Ascending cell order, as a full scan would visit them, so the float sums do not change.
+      for (int w = 0; w < TouchedCells.Length; w++)
       {
-        float speedSq = math.lengthsq(CellFanVelocity[i]);
-        if (speedSq <= 1e-6f) continue;
+        for (ulong bits = TouchedCells[w]; bits != 0; bits &= bits - 1)
+        {
+          int i = (w << 6) + math.tzcnt(bits);
+          if (i >= cellCount) break;
+          float speedSq = math.lengthsq(CellFanVelocity[i]);
+          if (speedSq <= 1e-6f) continue;
 
-        int reg = WorldToRegionIndex[i];
-        if (reg < 0 || reg >= len || reg == SentinelRegionIndex) continue;
+          int reg = WorldToRegionIndex[i];
+          if (reg < 0 || reg >= len || reg == SentinelRegionIndex) continue;
 
-        RegionMeanAirSpeedMS[reg] += math.sqrt(speedSq);
+          RegionMeanAirSpeedMS[reg] += math.sqrt(speedSq);
+        }
       }
 
       for (int r = 0; r < len; r++)
