@@ -9,6 +9,9 @@ namespace SolarWeb.Pneuma.Grid
     public NativeArray<bool> IsActive;
     public NativeArray<bool> IsBurning;
     public NativeArray<float> BurnIntensity;
+    /// <summary>Fastest flame front [m/s] since the region caught fire. Not saved: a reloaded fire
+    /// works it out again from the mixture it has left.</summary>
+    public NativeArray<float> FlameFrontSpeed;
     public NativeArray<int> ActiveTicks;
     public NativeArray<int> EquilibriumTicks;
     public NativeList<int> ActiveIndices;
@@ -49,6 +52,7 @@ namespace SolarWeb.Pneuma.Grid
       IsActive.Resize(regionStride);
       IsBurning.Resize(regionStride);
       BurnIntensity.Resize(regionStride);
+      FlameFrontSpeed.Resize(regionStride);
       ActiveTicks.Resize(regionStride);
       EquilibriumTicks.Resize(regionStride);
       ActiveIndices = new NativeList<int>(regionStride, Allocator.Persistent);
@@ -77,6 +81,7 @@ namespace SolarWeb.Pneuma.Grid
       IsActive.SafeDispose();
       IsBurning.SafeDispose();
       BurnIntensity.SafeDispose();
+      FlameFrontSpeed.SafeDispose();
       ActiveTicks.SafeDispose();
       EquilibriumTicks.SafeDispose();
       ActiveIndices.SafeDispose();

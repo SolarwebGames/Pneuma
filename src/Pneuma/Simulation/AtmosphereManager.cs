@@ -89,6 +89,7 @@ namespace SolarWeb.Pneuma.Simulation
 		public RegionBreach RegionBreach { get; private set; } = null!;
 		public RegionOverpressure Overpressure { get; private set; } = null!;
 		public RegionGraphMutator RegionGraphMutator { get; private set; } = null!;
+		public OutdoorGasSimulator OutdoorGas { get; private set; } = null!;
 		public DangerScanner DangerScanner { get; private set; } = null!;
 		public RespiratorySimulator RespiratorySimulator { get; private set; } = null!;
 		public PlasmaSimulator PlasmaSimulator { get; private set; } = null!;
@@ -126,6 +127,7 @@ namespace SolarWeb.Pneuma.Simulation
 			RegionBreach = new RegionBreach(this);
 			Overpressure = new RegionOverpressure(this);
 			RegionGraphMutator = new RegionGraphMutator(this);
+			OutdoorGas = new OutdoorGasSimulator(this);
 			DangerScanner = new DangerScanner(this);
 			RespiratorySimulator = new RespiratorySimulator(this);
 			PlasmaSimulator = new PlasmaSimulator(this);
@@ -195,11 +197,20 @@ namespace SolarWeb.Pneuma.Simulation
 
 		private long[] cumulativeOutdoorEmissionUMol = Array.Empty<long>();
 
+		/// <summary>Books outdoor traffic that crossed no face: plume chemistry, breathing, direct releases.</summary>
+		internal void AddOutdoorEmission(int gas, long uMol)
+		{
+			if (cumulativeOutdoorEmissionUMol.Length != State.GasCount)
+				Array.Resize(ref cumulativeOutdoorEmissionUMol, State.GasCount);
+			cumulativeOutdoorEmissionUMol[gas] += uMol;
+		}
+
 		/// <summary>
 		/// Net gas this map has released to the outdoors since the last <see cref="DrainOutdoorFlux"/>,
 		/// per gas id (µmol; positive = gas left the map, negative = gas drawn in). Sums diffusion across
 		/// the sentinel boundary and exchanger traffic (vents, intakes, generators) on outdoor cells.
 		/// The sentinel itself is an unbounded reservoir, so this is the only record of that traffic.
+		/// Gas counts as released when it leaves the map, whether or not a plume then holds it.
 		/// </summary>
 		public IReadOnlyList<long> CumulativeOutdoorEmissionUMol => cumulativeOutdoorEmissionUMol;
 
@@ -515,6 +526,9 @@ namespace SolarWeb.Pneuma.Simulation
 
 			// Populate sentinel physics slot so diffusion jobs can treat it as a boundary condition.
 			SyncSentinelPhysics();
+
+			// Plumes captured from a replaced grid or a save go back before anything reads this one.
+			OutdoorGas.RestorePending();
 
 			// Main-thread: materialise any pending cell splits before jobs begin.
 			// Must run before any jobs that read WorldToRegionIndex or DynFace lists.
@@ -844,6 +858,13 @@ namespace SolarWeb.Pneuma.Simulation
 
 			AccumulateOutdoorFlux();
 
+			// Main-thread: gas that left the map this step joins the plumes outside, and the plumes move.
+			// Reads this step's face fluxes, so it runs before AbsorbEquilibrated drops any faces.
+			stageStart = Logging.TickProfiler.Begin();
+			Trace("OutdoorGas");
+			OutdoorGas.Step(timeStep);
+			Logging.TickProfiler.End(Logging.TickStage.OutdoorGas, stageStart);
+
 			stageStart = Logging.TickProfiler.Begin();
 			Visuals.FinalizeVisuals();
 			Logging.TickProfiler.End(Logging.TickStage.VisualsFinalize, stageStart);
@@ -940,7 +961,11 @@ namespace SolarWeb.Pneuma.Simulation
 		/// <see cref="RegionGraphMutator.AbsorbAll"/>.
 		/// </summary>
 		public void AbsorbAllDynamicRegions(bool discardPendingSplits = false)
-			=> RegionGraphMutator.AbsorbAll(discardPendingSplits);
+		{
+			// The grid is about to be replaced: carry the plumes over it. They return on the next Tick.
+			if (discardPendingSplits) OutdoorGas.CaptureForRebuild();
+			RegionGraphMutator.AbsorbAll(discardPendingSplits);
+		}
 
 		// ── Deferred heat injection ─────────────────────────────────────────────────────────
 		// Callers such as heaters and coolers run on the host's tick, outside the simulation

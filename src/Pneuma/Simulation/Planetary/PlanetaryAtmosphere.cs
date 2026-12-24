@@ -135,7 +135,7 @@ namespace SolarWeb.Pneuma.Planetary
     public static readonly Dictionary<string, CombustionStoichiometry> Combustion = new()
     {
       ["CH4"] = new CombustionStoichiometry { O2PerMolFuel = 2.0, Products = { ("CO2", 1.0), ("H2O", 2.0) } },
-      ["H2S"] = new CombustionStoichiometry { O2PerMolFuel = 1.5, Products = { ("OS2", 1.0), ("H2O", 1.0) } },
+      ["H2S"] = new CombustionStoichiometry { O2PerMolFuel = 1.5, Products = { ("O2S", 1.0), ("H2O", 1.0) } },
       ["H2"] = new CombustionStoichiometry { O2PerMolFuel = 0.5, Products = { ("H2O", 1.0) } },
       ["H3N"] = new CombustionStoichiometry { O2PerMolFuel = 0.75, Products = { ("N2", 0.5), ("H2O", 1.5) } },
       ["CO"] = new CombustionStoichiometry { O2PerMolFuel = 0.5, Products = { ("CO2", 1.0) } },
@@ -399,7 +399,7 @@ namespace SolarWeb.Pneuma.Planetary
       double o2Frac = Fraction("O2");
       Decay("H2", p.H2EscapeTauDays, dtDays, null);
       Decay("CO", o2Frac >= 0.01 ? p.COOxidationTauDaysOxic : p.COOxidationTauDaysAnoxic, dtDays, "CO2");
-      Decay("OS2", p.SO2RainoutTauDays, dtDays, null);
+      Decay("O2S", p.SO2RainoutTauDays, dtDays, null);
       Decay("H2O", p.H2OCondenseTauDays, dtDays, null);
 
       // 4. Slow abiotic oxidation of fuels by free oxygen.

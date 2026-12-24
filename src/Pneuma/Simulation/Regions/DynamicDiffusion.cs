@@ -334,6 +334,7 @@ namespace SolarWeb.Pneuma.Simulation
       var job = new DetectDynamicRegionEquilibrium
       {
         DynRegionParent = State.DynamicRegions.Parent,
+        DynRegionOutdoor = State.DynamicRegions.Outdoor,
         PressureKpa = State.RegionGasComposition.PressureKpa,
         TemperatureK = State.RegionPhysicsBuffer.TemperatureK,
         MolarFractions = State.RegionPhysicsBuffer.MolarFractions,

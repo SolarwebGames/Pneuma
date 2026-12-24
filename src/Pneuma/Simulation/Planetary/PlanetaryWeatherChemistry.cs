@@ -27,11 +27,11 @@ namespace SolarWeb.Pneuma.Planetary
     public float DynamicEnergy;
     /// <summary>Condensable water-vapor availability for Earth-like rain, snow, and cyclones.</summary>
     public float WaterCycle;
-    /// <summary>Sulfur aerosol loading from H2S and SO2 (OS2).</summary>
+    /// <summary>Sulfur aerosol loading from H2S and SO2 (O2S).</summary>
     public float SulfurAerosol;
     /// <summary>Ammonia / ammonium-hydrosulfide cloud-deck potential from H3N.</summary>
     public float AmmoniaCloud;
-    /// <summary>Acid precipitation potential from SO2 (OS2) or Cl2 with moisture (or dense SO2 mist).</summary>
+    /// <summary>Acid precipitation potential from SO2 (O2S) or Cl2 with moisture (or dense SO2 mist).</summary>
     public float AcidRainPotential;
     /// <summary>Atmospheric ignition / skyfire storm potential from fuel + oxidizer flammability risk.</summary>
     public float FlammableStormPotential;
@@ -83,7 +83,7 @@ namespace SolarWeb.Pneuma.Planetary
       float h2s = (float)planet.Fraction("H2S");
       float ch4 = (float)planet.Fraction("CH4");
       float h3n = (float)planet.Fraction("H3N");
-      float so2 = (float)planet.Fraction("OS2");
+      float so2 = (float)planet.Fraction("O2S");
       float cl2 = (float)planet.Fraction("Cl2");
       float o2 = (float)planet.Fraction("O2");
       float co2 = (float)planet.Fraction("CO2");
@@ -111,7 +111,7 @@ namespace SolarWeb.Pneuma.Planetary
       float nh3Boost = 1f + 0.35f * SmoothStep(0.01f, 0.08f, h2s);
       float ammoniaCloud = pressureGate * Clamp01(SmoothStep(0.004f, 0.035f, h3n) * nh3Boost);
 
-      // 5. Acid rain potential: SO2 (OS2) or Cl2 with water vapor (or dense SO2 aerosol mist).
+      // 5. Acid rain potential: SO2 (O2S) or Cl2 with water vapor (or dense SO2 aerosol mist).
       float acidPrecursor = SmoothStep(0.0002f, 0.006f, so2 + 2.5f * cl2);
       float acidMoisture = MathF.Max(SmoothStep(0.001f, 0.008f, h2o), 0.35f * SmoothStep(0.003f, 0.015f, so2));
       float acidRain = pressureGate * Clamp01(acidPrecursor * acidMoisture);

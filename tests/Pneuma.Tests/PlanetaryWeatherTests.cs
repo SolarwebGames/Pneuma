@@ -99,7 +99,7 @@ public sealed class PlanetaryWeatherTests
 
         // SO2 + H2O acid-rain planet
         var acid = new PlanetaryAtmosphere(Earth(), RefMol);
-        acid.SetComposition(new Dictionary<string, double> { ["N2"] = 0.76, ["O2"] = 0.21, ["H2O"] = 0.015, ["OS2"] = 0.015 }, 105f);
+        acid.SetComposition(new Dictionary<string, double> { ["N2"] = 0.76, ["O2"] = 0.21, ["H2O"] = 0.015, ["O2S"] = 0.015 }, 105f);
         var (aIdx, _) = PlanetaryWeatherChemistry.Evaluate(acid);
 
         // Flammable CH4 + O2 planet
@@ -212,21 +212,21 @@ public sealed class PlanetaryWeatherTests
         var planet = new PlanetaryAtmosphere(Earth(), RefMol);
         planet.SetComposition(new Dictionary<string, double>
         {
-            ["N2"] = 0.76, ["O2"] = 0.21, ["H2O"] = 0.015, ["OS2"] = 0.015,
+            ["N2"] = 0.76, ["O2"] = 0.21, ["H2O"] = 0.015, ["O2S"] = 0.015,
         }, 105f);
 
         var sim = new PlanetaryWeatherSimulation(999);
         sim.SpawnSystemAt(PlanetaryWeatherKind.AcidRainFront, 0.4f, 0.2f, intensity: 0.9f, radiusRad: 0.4f, lifetimeDays: 5f);
 
-        double so2Before = planet.MolesOf("OS2");
+        double so2Before = planet.MolesOf("O2S");
         sim.Step(planet, Day);
-        double so2After = planet.MolesOf("OS2");
+        double so2After = planet.MolesOf("O2S");
 
         Assert.Multiple(() =>
         {
             Assert.That(so2After, Is.LessThan(so2Before), "AcidRainFront should scrub SO2 from the planetary atmosphere.");
             Assert.That(planet.CurrentLedger.ContainsKey(PlanetaryAtmosphere.LedgerWeather), Is.True);
-            Assert.That(planet.CurrentLedger[PlanetaryAtmosphere.LedgerWeather]["OS2"], Is.LessThan(0.0));
+            Assert.That(planet.CurrentLedger[PlanetaryAtmosphere.LedgerWeather]["O2S"], Is.LessThan(0.0));
         });
     }
 
@@ -454,9 +454,9 @@ public sealed class PlanetaryWeatherTests
         var sim = new PlanetaryWeatherSimulation(2026);
         sim.RefreshChemistry(planet);
 
-        // Inject a localized OS2 + warm plume at mid-latitude (45 deg N, lon = 0), where westerlies blow eastward (+lon).
+        // Inject a localized O2S + warm plume at mid-latitude (45 deg N, lon = 0), where westerlies blow eastward (+lon).
         float lat = 45f * (MathF.PI / 180f);
-        sim.Grid.InjectPlume(lat, 0f, "OS2", deltaFraction: 0.03f, tempDeltaC: 10f);
+        sim.Grid.InjectPlume(lat, 0f, "O2S", deltaFraction: 0.03f, tempDeltaC: 10f);
 
         for (int i = 0; i < 8; i++)
             sim.Grid.Step(planet, Array.Empty<PlanetaryWeatherSystem>(), sim.CurrentIndices, Day * 0.25);
@@ -466,7 +466,7 @@ public sealed class PlanetaryWeatherTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(sim.Grid.SampleGas(lat, 0.65f, "OS2"), Is.GreaterThan(sim.Grid.SampleGas(lat, -0.65f, "OS2")), "Mid-latitude westerlies should advect the gas plume eastward.");
+            Assert.That(sim.Grid.SampleGas(lat, 0.65f, "O2S"), Is.GreaterThan(sim.Grid.SampleGas(lat, -0.65f, "O2S")), "Mid-latitude westerlies should advect the gas plume eastward.");
             Assert.That(eastSample.TempAnomalyC, Is.GreaterThan(westSample.TempAnomalyC), "Mid-latitude westerlies should advect the warm anomaly eastward.");
         });
     }
@@ -669,7 +669,7 @@ public sealed class PlanetaryWeatherTests
         {
             TempAnomalyC = new float[oldCells],
             CloudDensity = new float[oldCells],
-            GasFormulas = new[] { "OS2" },
+            GasFormulas = new[] { "O2S" },
             GasAnomalies = new float[oldCells],
         };
         for (int iLat = 0; iLat < oldLat; iLat++)
@@ -700,7 +700,7 @@ public sealed class PlanetaryWeatherTests
             Assert.That(grid.SampleBilinear(0.8f, 0f).TempAnomalyC, Is.GreaterThan(4f), "Resampled northern hemisphere should preserve warm anomaly.");
             Assert.That(grid.SampleBilinear(-0.8f, 0f).TempAnomalyC, Is.LessThan(-4f), "Resampled southern hemisphere should preserve cold anomaly.");
             Assert.That(grid.SampleBilinear(0f, 0f).CloudDensity, Is.EqualTo(0.7f).Within(0.05f));
-            Assert.That(grid.SampleGas(0f, 0f, "OS2"), Is.EqualTo(0.01f).Within(1e-4f));
+            Assert.That(grid.SampleGas(0f, 0f, "O2S"), Is.EqualTo(0.01f).Within(1e-4f));
             Assert.That(deposits.Total(PlanetaryDepositMaterials.Water), Is.EqualTo(1000.0).Within(1e-6), "Resampling legacy deposits must strictly conserve total moles.");
         });
     }

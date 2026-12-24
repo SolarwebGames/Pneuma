@@ -220,6 +220,7 @@ namespace SolarWeb.Pneuma.Simulation
         newGrid.RegionFaceBuffer.FacePortDepthB[f] = link.PortDepthB;
         newGrid.RegionFaceBuffer.FaceWindExposureX[f] = link.WindExposureX;
         newGrid.RegionFaceBuffer.FaceWindExposureZ[f] = link.WindExposureZ;
+        if (link.OutdoorWorldIndex >= 0) newGrid.FaceOutletCells[f] = link.OutdoorWorldIndex;
       }
 
       if (config.RegionFaceCellSimA != null)

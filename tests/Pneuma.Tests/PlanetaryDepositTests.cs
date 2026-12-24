@@ -43,7 +43,7 @@ public sealed class PlanetaryDepositTests
     [Test]
     public void AcidRain_DepositsExactlyTheSulfateAndChlorideItScrubs_UnderTheFront()
     {
-        var planet = Planet(new() { ["N2"] = 0.75, ["O2"] = 0.21, ["H2O"] = 0.02, ["OS2"] = 0.015, ["Cl2"] = 0.005 });
+        var planet = Planet(new() { ["N2"] = 0.75, ["O2"] = 0.21, ["H2O"] = 0.02, ["O2S"] = 0.015, ["Cl2"] = 0.005 });
         var sim = new PlanetaryWeatherSimulation(21);
         var front = sim.SpawnSystemAt(PlanetaryWeatherKind.AcidRainFront, 0.4f, 0.2f, intensity: 0.9f, radiusRad: 0.4f, lifetimeDays: 5f);
         sim.Step(planet, Day);
@@ -56,7 +56,7 @@ public sealed class PlanetaryDepositTests
         Assert.Multiple(() =>
         {
             Assert.That(sulfate, Is.GreaterThan(0));
-            Assert.That(sulfate, Is.EqualTo(-Ledger(planet, "OS2")).Within(1e-6 * sulfate), "Every mol of SO2 scrubbed lands as sulfate.");
+            Assert.That(sulfate, Is.EqualTo(-Ledger(planet, "O2S")).Within(1e-6 * sulfate), "Every mol of SO2 scrubbed lands as sulfate.");
             Assert.That(chloride, Is.EqualTo(-Ledger(planet, "Cl2")).Within(1e-6 * chloride), "Every mol of Cl2 scrubbed lands as chloride.");
             Assert.That(underFront, Is.GreaterThan(0), "Deposits land under the front.");
             Assert.That(farAway, Is.EqualTo(0), "Nothing lands far from the front.");
@@ -153,7 +153,7 @@ public sealed class PlanetaryDepositTests
         (PlanetaryWeatherState state, float[] rain, float[] cloudFlow) Run(int threads)
         {
             PlanetaryAtmosphereGrid.MaxParallelism = threads;
-            var planet = Planet(new() { ["N2"] = 0.75, ["O2"] = 0.21, ["H2O"] = 0.02, ["OS2"] = 0.015, ["Cl2"] = 0.005 });
+            var planet = Planet(new() { ["N2"] = 0.75, ["O2"] = 0.21, ["H2O"] = 0.02, ["O2S"] = 0.015, ["Cl2"] = 0.005 });
             var sim = new PlanetaryWeatherSimulation(21);
             // Two fronts laying several materials each, so the shared influence field has to switch between them.
             sim.SpawnSystemAt(PlanetaryWeatherKind.AcidRainFront, 0.4f, 0.2f, intensity: 0.9f, radiusRad: 0.4f, lifetimeDays: 5f);

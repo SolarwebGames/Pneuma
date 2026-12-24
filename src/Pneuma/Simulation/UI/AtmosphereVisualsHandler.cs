@@ -262,6 +262,12 @@ namespace SolarWeb.Pneuma.Simulation.UI
 				{
 					WorldToSimIndex = State.GridLookups.WorldToSimIndex,
 					CellDangerLevels = manager.Metabolism.CellDangerLevels,
+					WorldToRegionIndex = State.GridLookups.WorldToRegionIndex,
+					DynRegionOutdoor = State.DynamicRegions.Outdoor,
+					RegionDangerLevels = manager.Metabolism.DangerLevels,
+					DynamicRegionPoolStart = State.DynamicRegionPoolStart,
+					SentinelRegionIndex = State.SentinelRegionIndex,
+					RegionStride = manager.Metabolism.CurrentRegionStride,
 					ColorLookupTable = DangerLUT,
 					OutPixels = DangerPixelBuffer,
 					SelectedBatchIdx = SelectedMetabolismBatchIdx,

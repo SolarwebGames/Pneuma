@@ -50,6 +50,13 @@ namespace SolarWeb.Pneuma.Gas
     public float UpperExplosiveLimit;
     public float AutoIgnitionTemperature;
 
+    /// <summary>
+    /// Laminar burning velocity [m/s] of the stoichiometric mixture with air at 298 K and 1 atm. It is
+    /// set by chain-branching kinetics, so it has to be measured; it does not follow from the atoms.
+    /// 0 uses <see cref="CombustionChemistry.DefaultBurningVelocity_ms"/>.
+    /// </summary>
+    public float LaminarBurningVelocity_ms;
+
     // --- Derived transport properties (at 273.15 K reference) ---
 
     /// <summary>Dynamic viscosity at 273.15 K [μPa·s]. Derived via Chapman-Enskog theory.</summary>

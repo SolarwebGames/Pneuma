@@ -12,6 +12,7 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 	/// CombustionChemistry derived: each oxidizer takes a share of each fuel's burn in proportion to
 	/// the electrons it can accept, the fuel's atoms go to that oxidizer's products, and the heat is
 	/// Hess's law (plus what an unstable oxidizer such as O3 or N2O frees as it gives up its atoms).
+	/// How fast it burns is the time a flame front needs to cross the region (see FlameSpeed).
 	/// Atoms are conserved: oxidizer atoms end in the products, its other atoms leave as their element.
 	/// </summary>
 	[BurstCompile(OptimizeFor = OptimizeFor.Performance)]
@@ -28,10 +29,18 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 		public NativeArray<float> TemperatureK;
 		[ReadOnly] public NativeArray<bool> IsBurning;
 		public NativeArray<float> BurnIntensity;
+		public NativeArray<float> FlameFrontSpeed;
+		[ReadOnly] public NativeArray<float> RegionVolumes;
 
 		[ReadOnly] public NativeArray<float> AutoIgnitionTemperature;
 		[ReadOnly] public NativeArray<float> OxidizingPotency;
 		[ReadOnly] public NativeArray<float> LowerExplosiveLimit;
+
+		[ReadOnly] public NativeArray<float> BurningVelocity_ms;
+		[ReadOnly] public NativeArray<float> FlameReferenceTemperature_K;
+		[ReadOnly] public NativeArray<float> FlameActivation_K;
+		[ReadOnly] public NativeArray<float> RichLimitEquivalence;
+		[ReadOnly] public NativeArray<float> RichLimitLogFactor;
 
 		public int OxidizerSlotCount;
 		[ReadOnly] public NativeArray<int> OxidizerSlot;
@@ -47,9 +56,6 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 
 		/// <summary>A burning region's fire goes out once each fuel is below this share of its LEL.</summary>
 		public const float BurnoutFractionOfLel = 0.05f;
-
-		/// <summary>Share of each fuel a burning region burns per second.</summary>
-		public const float BurnFractionPerSecond = 0.10f;
 
 		[ReadOnly] public NativeArray<float> MixtureMolarCp;
 		/// <summary>Per region, heat capacity (J/K) of held liquid and solid, at the gas node's temperature.</summary>
@@ -67,7 +73,11 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 			int rIdx = ActiveRegionIndices[index];
 			BurnIntensity[rIdx] = 0;
 
-			if (rIdx == SentinelIndex || !IsBurning[rIdx]) return;
+			if (rIdx == SentinelIndex || !IsBurning[rIdx])
+			{
+				FlameFrontSpeed[rIdx] = 0f;
+				return;
+			}
 
 			long effectiveUMol = EffectiveTotalUMoles[rIdx];
 			if (effectiveUMol <= 1000) return;
@@ -83,6 +93,15 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 				if (OxidizerSlot[o] >= 0)
 					totalElectrons += (double)uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o];
 			if (totalElectrons <= 100) return;
+
+			double electronDemand = MeasureFlame(rIdx, invTotal, out float frontSpeed);
+			if (electronDemand <= 0) return;
+
+			// The charge ahead of the front keeps its original strength, but this well-stirred region
+			// looks weaker as products dilute it, so a fire keeps the fastest front it has had.
+			frontSpeed = math.max(frontSpeed, FlameFrontSpeed[rIdx]);
+			FlameFrontSpeed[rIdx] = frontSpeed;
+			double burnedFraction = FlameSpeed.BurnedFraction(frontSpeed, RegionVolumes[rIdx], TimeStep);
 
 			double totalHeatGenerated_J = 0;
 			double totalFuelBurned_uMol = 0;
@@ -103,17 +122,11 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 				double fuelPercentage = ((double)fuelUMol * invTotal) * 100.0;
 				if (fuelPercentage < (double)LowerExplosiveLimit[f] * BurnoutFractionOfLel) continue;
 
-				// Electrons on offer from the oxidizers this fuel can burn in.
-				double available = 0;
-				for (int o = 0; o < GasCount; o++)
-				{
-					int slot = OxidizerSlot[o];
-					if (slot < 0 || BurnRecipeElectrons[f * k + slot] <= 0f) continue;
-					available += (double)uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o];
-				}
+				double available = AvailableElectrons(f, rIdx);
 				if (available <= 0) continue;
 
-				double maxBurn_uMol = (double)fuelUMol * BurnFractionPerSecond * (double)TimeStep;
+				// Fuel the oxidizer cannot reach is not part of the charge the front burns.
+				double maxBurn_uMol = (double)fuelUMol * math.min(1.0, available / electronDemand) * burnedFraction;
 				double burned_uMol = 0;
 
 				for (int o = 0; o < GasCount; o++)
@@ -174,6 +187,76 @@ namespace SolarWeb.Pneuma.Jobs.Combustion
 				float finalIntensity = (float)(totalFuelBurned_uMol / (double)TimeStep);
 				BurnIntensity[rIdx] = finalIntensity;
 			}
+		}
+
+		/// <summary>Electrons on offer from the oxidizers this fuel can burn in.</summary>
+		private double AvailableElectrons(int fuel, int rIdx)
+		{
+			double available = 0;
+			for (int o = 0; o < GasCount; o++)
+			{
+				int slot = OxidizerSlot[o];
+				if (slot < 0 || BurnRecipeElectrons[fuel * OxidizerSlotCount + slot] <= 0f) continue;
+				available += (double)uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o];
+			}
+			return available;
+		}
+
+		/// <summary>
+		/// The electrons (µmol) it would take to burn all the fuel here, and the speed of the flame front
+		/// this mixture carries: each fuel's own, weighted by the heat it brings.
+		/// </summary>
+		private double MeasureFlame(int rIdx, double invTotal, out float frontSpeed)
+		{
+			frontSpeed = 0f;
+			double demand = 0, reachable = 0, heat = 0;
+			for (int f = 0; f < GasCount; f++)
+			{
+				if (!FuelDemand(f, rIdx, invTotal, out double fuelDemand, out double fuelHeat, out double available)) continue;
+				demand += fuelDemand;
+				heat += fuelHeat;
+				reachable = math.max(reachable, available);
+			}
+			if (demand <= 0 || heat <= 0) return 0;
+
+			double equivalence = demand / reachable;
+			float flameK = FlameSpeed.FlameTemperatureK(MixtureMolarCp[rIdx],
+				(float)(heat * math.min(1.0, 1.0 / equivalence) * invTotal));
+
+			double velocity = 0;
+			for (int f = 0; f < GasCount; f++)
+			{
+				if (!FuelDemand(f, rIdx, invTotal, out _, out double fuelHeat, out _)) continue;
+				velocity += fuelHeat / heat * FlameSpeed.BurningVelocity(BurningVelocity_ms[f], FlameReferenceTemperature_K[f],
+					FlameActivation_K[f], RichLimitEquivalence[f], RichLimitLogFactor[f], flameK, (float)equivalence);
+			}
+			frontSpeed = FlameSpeed.FrontSpeed((float)velocity, flameK);
+			return demand;
+		}
+
+		/// <summary>Electrons and heat (µmol, µJ) of burning all of one fuel in the region's mix of oxidizers.</summary>
+		private bool FuelDemand(int f, int rIdx, double invTotal, out double demand, out double heat, out double available)
+		{
+			demand = heat = available = 0;
+			if (AutoIgnitionTemperature[f] <= 0f || OxidizingPotency[f] > 0.5f) return false;
+			double fuel = uMoles[f * RegionStride + rIdx];
+			if (fuel <= 0 || fuel * invTotal * 100.0 < (double)LowerExplosiveLimit[f] * BurnoutFractionOfLel) return false;
+			available = AvailableElectrons(f, rIdx);
+			if (available <= 0) return false;
+
+			for (int o = 0; o < GasCount; o++)
+			{
+				int slot = OxidizerSlot[o];
+				if (slot < 0) continue;
+				int recipe = f * OxidizerSlotCount + slot;
+				double electronsPerFuel = BurnRecipeElectrons[recipe];
+				if (electronsPerFuel <= 0) continue;
+				double burn = fuel * uMoles[o * RegionStride + rIdx] * OxidizerElectronsPerMole[o] / available;
+				double need = burn * electronsPerFuel;
+				demand += need;
+				heat += burn * BurnRecipeHeat_Jmol[recipe] + need / OxidizerElectronsPerMole[o] * OxidizerHeat_Jmol[o];
+			}
+			return demand > 0;
 		}
 	}
 }

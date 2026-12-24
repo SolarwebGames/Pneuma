@@ -61,7 +61,7 @@ public sealed class PlanetaryAtmosphereTests
     internal static PlanetaryProcess COOx() => new()
     { Name = "COOx", LimitingFormula = "CO", Km = 0.0001, Inputs = { ("CO", 1), ("O2", 0.5) }, Outputs = { ("CO2", 1) } };
     internal static PlanetaryProcess SO2Red() => new()
-    { Name = "SO2", LimitingFormula = "OS2", Km = 0.00002, Inputs = { ("OS2", 1) }, Outputs = { ("O2", 1) } };
+    { Name = "SO2", LimitingFormula = "O2S", Km = 0.00002, Inputs = { ("O2S", 1) }, Outputs = { ("O2", 1) } };
 
     private const double EngineVmax = 85.0;
 
@@ -183,7 +183,7 @@ public sealed class PlanetaryAtmosphereTests
         {
             foreach (var f in new[] { "O2", "O3", "N2O", "F2", "Cl2" })
                 Assert.That(PlanetaryAtmosphere.IsFreeOxidizer(f), Is.True, f);
-            foreach (var f in new[] { "CO2", "H2O", "OS2", "N2", "CH4", "H2S", "Ar", "CO" })
+            foreach (var f in new[] { "CO2", "H2O", "O2S", "N2", "CH4", "H2S", "Ar", "CO" })
                 Assert.That(PlanetaryAtmosphere.IsFreeOxidizer(f), Is.False, f);
         });
     }
@@ -242,7 +242,7 @@ public sealed class PlanetaryAtmosphereTests
                     proc = (e % 4 == 3 && planet.Fraction("H3N") > 0.001) || planet.Fraction("H2S") < 0.002 ? processes[1] : processes[0];
                 else if (phase == 1) proc = e == 0 && planet.Fraction("H2S") > 0.002 ? processes[0] : processes[2];
                 else if (e == 0 && planet.Fraction("CH4") > 0.002) proc = processes[2];
-                else if (e == 0 && planet.Fraction("OS2") > 0.00004) proc = processes[5];
+                else if (e == 0 && planet.Fraction("O2S") > 0.00004) proc = processes[5];
                 else if (e == 0 && planet.Fraction("CO") > 0.00015) proc = processes[4];
                 else if (e == 0 && planet.Fraction("H2S") > 0.00005) proc = processes[0];
                 else proc = processes[3];
@@ -251,7 +251,7 @@ public sealed class PlanetaryAtmosphereTests
             planet.Step(dt);
             t += dt;
             if (trace && (int)(t / Day) % 20 == 0 && (int)((t - dt) / Day) % 20 != 0)
-                TestContext.WriteLine($"  d{t / Day:F0} ph{phase} H2S={planet.Fraction("H2S"):P3} NH3={planet.Fraction("H3N"):P3} CH4={planet.Fraction("CH4"):P3} CO2={planet.Fraction("CO2"):P2} O2={planet.Fraction("O2"):P2} H2={planet.Fraction("H2"):P2} SO2={planet.Fraction("OS2"):P4} risk={planet.FlammabilityRisk():F2} fl={planet.FloraHealth:F2} fa={planet.FaunaHealth:F2} mat={planet.MatHealth:F2} fails=[{string.Join(",", criteria.Failures(planet))}]");
+                TestContext.WriteLine($"  d{t / Day:F0} ph{phase} H2S={planet.Fraction("H2S"):P3} NH3={planet.Fraction("H3N"):P3} CH4={planet.Fraction("CH4"):P3} CO2={planet.Fraction("CO2"):P2} O2={planet.Fraction("O2"):P2} H2={planet.Fraction("H2"):P2} SO2={planet.Fraction("O2S"):P4} risk={planet.FlammabilityRisk():F2} fl={planet.FloraHealth:F2} fa={planet.FaunaHealth:F2} mat={planet.MatHealth:F2} fails=[{string.Join(",", criteria.Failures(planet))}]");
 
             if (detoxDays < 0 && planet.Fraction("H2S") < 0.001 && planet.Fraction("H3N") < 0.003) detoxDays = t / Day;
             if (methaneDays < 0 && detoxDays >= 0 && planet.Fraction("CH4") < 0.005) methaneDays = t / Day;
@@ -264,7 +264,7 @@ public sealed class PlanetaryAtmosphereTests
         fire = planet.LastLedger.TryGetValue(PlanetaryAtmosphere.LedgerFire, out var f) ? -f.GetValueOrDefault("O2") : 0;
         TestContext.WriteLine($"engines={engines} oxFirst={oxygenateFirst} days={t / Day:F0} detox={detoxDays:F0} methane={methaneDays:F0} " +
             $"O2={planet.Fraction("O2"):P1} P={planet.PressureKpa:F0}kPa H={planet.BiosphereHealth:F2} (fl {planet.FloraHealth:F2} fa {planet.FaunaHealth:F2} mat {planet.MatHealth:F2}) " +
-            $"H2S={planet.Fraction("H2S"):P3} CH4={planet.Fraction("CH4"):P3} CO2={planet.Fraction("CO2"):P2} SO2={planet.Fraction("OS2"):P4} CO={planet.Fraction("CO"):P4} " +
+            $"H2S={planet.Fraction("H2S"):P3} CH4={planet.Fraction("CH4"):P3} CO2={planet.Fraction("CO2"):P2} SO2={planet.Fraction("O2S"):P4} CO={planet.Fraction("CO"):P4} " +
             $"fails=[{string.Join(",", criteria.Failures(planet))}] progress={criteria.Progress(planet):P0}");
         return new TimelineResult(sustain >= 30 * Day ? t / Day : double.PositiveInfinity, detoxDays, methaneDays, fire);
     }
@@ -331,7 +331,7 @@ public sealed class PlanetaryAtmosphereTests
         "CO" => new() { ["C"] = 1, ["O"] = 1 },
         "CH4" => new() { ["C"] = 1, ["H"] = 4 },
         "H2S" => new() { ["H"] = 2, ["S"] = 1 },
-        "OS2" => new() { ["S"] = 1, ["O"] = 2 },
+        "O2S" => new() { ["S"] = 1, ["O"] = 2 },
         "H3N" => new() { ["N"] = 1, ["H"] = 3 },
         "H2O" => new() { ["H"] = 2, ["O"] = 1 },
         _ => new(),

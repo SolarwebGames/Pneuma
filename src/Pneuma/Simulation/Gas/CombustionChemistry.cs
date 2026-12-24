@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SolarWeb.Pneuma.Atoms;
+using SolarWeb.Pneuma.MathA;
 using Unity.Collections;
 
 namespace SolarWeb.Pneuma.Gas
@@ -25,6 +26,12 @@ namespace SolarWeb.Pneuma.Gas
   /// </summary>
   public static class CombustionChemistry
   {
+    /// <summary>Burning velocity [m/s] of a fuel that declares none: about what most hydrocarbons have.</summary>
+    public const float DefaultBurningVelocity_ms = 0.4f;
+
+    private const float AirOxygenFraction = 0.2095f;
+    private const float AirMolarCp = 29.2f;
+
     public static void Build(GasRegistry registry, AtomicRegistry atoms)
     {
       var gases = registry.AllGases;
@@ -108,7 +115,28 @@ namespace SolarWeb.Pneuma.Gas
         for (int g = 0; g < n; g++)
           if (recipeElectrons[g * k + oSlot] > 0f) gases[g].Properties.EnthalpyOfCombustion_Jmol = recipeHeat[g * k + oSlot];
 
+      var velocity = new float[n];
+      var flameRef = new float[n];
+      var flameActivation = new float[n];
+      var richEquivalence = new float[n];
+      var richLogFactor = new float[n];
+      bool hasOxygenSlot = slotOfElement.TryGetValue("O", out int airSlot);
+      for (int g = 0; g < n; g++)
+      {
+        var props = gases[g].Properties;
+        velocity[g] = props.LaminarBurningVelocity_ms > 0f ? props.LaminarBurningVelocity_ms : DefaultBurningVelocity_ms;
+        flameRef[g] = FlameSpeed.MaxFlameTemperatureK;
+        if (!hasOxygenSlot || recipeElectrons[g * k + airSlot] <= 0f) continue;
+        FitFlame(props, recipeElectrons[g * k + airSlot], recipeHeat[g * k + airSlot], velocity[g],
+          out flameRef[g], out flameActivation[g], out richEquivalence[g], out richLogFactor[g]);
+      }
+
       ref var d = ref registry.GasData;
+      d.BurningVelocity_ms = ToNative(velocity);
+      d.FlameReferenceTemperature_K = ToNative(flameRef);
+      d.FlameActivation_K = ToNative(flameActivation);
+      d.RichLimitEquivalence = ToNative(richEquivalence);
+      d.RichLimitLogFactor = ToNative(richLogFactor);
       d.OxidizerSlotCount = k;
       d.OxidizerSlot = ToNative(oxSlot);
       d.OxidizerElectronsPerMole = ToNative(oxElectrons);
@@ -123,8 +151,41 @@ namespace SolarWeb.Pneuma.Gas
       for (int g = 0; g < n; g++) d.EnthalpyOfCombustion_Jmol[g] = gases[g].Properties.EnthalpyOfCombustion_Jmol;
     }
 
+    /// <summary>
+    /// Fits <see cref="FlameSpeed"/> to three points in air: the declared velocity at stoichiometry, and
+    /// <see cref="FlameSpeed.LimitVelocity_ms"/> at each of the fuel's flammability limits.
+    /// </summary>
+    private static void FitFlame(GasProperties props, float electrons, float heat, float velocity,
+        out float referenceK, out float activationK, out float richEquivalence, out float richLogFactor)
+    {
+      activationK = richEquivalence = richLogFactor = 0f;
+      float electronsPerAir = 4f * AirOxygenFraction;
+      float stoich = electronsPerAir / (electronsPerAir + electrons);
+      referenceK = InAir(stoich);
+      if (velocity <= FlameSpeed.LimitVelocity_ms) return;
+
+      float lean = props.LowerExplosiveLimit * 0.01f;
+      if (lean > 0f && lean < stoich)
+        activationK = MathF.Log(velocity / FlameSpeed.LimitVelocity_ms) / (1f / InAir(lean) - 1f / referenceK);
+
+      float rich = props.UpperExplosiveLimit * 0.01f;
+      if (rich <= stoich || rich >= 0.999f) return;
+      richEquivalence = rich * electrons / ((1f - rich) * electronsPerAir);
+      float atLimit = FlameSpeed.BurningVelocity(velocity, referenceK, activationK, 0f, 0f, InAir(rich), richEquivalence);
+      richLogFactor = MathF.Min(0f, MathF.Log(FlameSpeed.LimitVelocity_ms / atLimit));
+
+      float InAir(float x) => FlameSpeed.FlameTemperatureK(
+        x * props.MolarHeatCapacityCp + (1f - x) * AirMolarCp,
+        heat * MathF.Min(x, (1f - x) * electronsPerAir / electrons));
+    }
+
     public static void Dispose(ref GasDataBuffer d)
     {
+      if (d.BurningVelocity_ms.IsCreated) d.BurningVelocity_ms.Dispose();
+      if (d.FlameReferenceTemperature_K.IsCreated) d.FlameReferenceTemperature_K.Dispose();
+      if (d.FlameActivation_K.IsCreated) d.FlameActivation_K.Dispose();
+      if (d.RichLimitEquivalence.IsCreated) d.RichLimitEquivalence.Dispose();
+      if (d.RichLimitLogFactor.IsCreated) d.RichLimitLogFactor.Dispose();
       if (d.OxidizerSlot.IsCreated) d.OxidizerSlot.Dispose();
       if (d.OxidizerElectronsPerMole.IsCreated) d.OxidizerElectronsPerMole.Dispose();
       if (d.OxidizerLeftoverGas.IsCreated) d.OxidizerLeftoverGas.Dispose();

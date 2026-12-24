@@ -50,7 +50,7 @@ namespace SolarWeb.Pneuma.Planetary
     public float VelocityLatRadPerSec;
     /// <summary>Intrinsic zonal drift offset (rad/s) added to planetary circulation.</summary>
     public float VelocityLonRadPerSec;
-    /// <summary>Dominant condensing or aerosol chemical formula (e.g. "H2O", "H2S", "OS2", "H3N", "CH4").</summary>
+    /// <summary>Dominant condensing or aerosol chemical formula (e.g. "H2O", "H2S", "O2S", "H3N", "CH4").</summary>
     public string PrimaryFormula = string.Empty;
 
     public bool IsExpired => AgeSeconds >= LifetimeSeconds || (AgeSeconds > LifetimeSeconds * 0.15f && Intensity <= 0.005f);

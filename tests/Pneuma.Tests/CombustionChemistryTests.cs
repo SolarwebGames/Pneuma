@@ -7,6 +7,7 @@ using SolarWeb.Pneuma.Jobs.Combustion;
 using SolarWeb.Pneuma.Simulation;
 using SolarWeb.Pneuma.Data;
 using SolarWeb.Pneuma.Grid;
+using SolarWeb.Pneuma.MathA;
 using Unity.Collections;
 
 namespace SolarWeb.Pneuma.Tests
@@ -30,12 +31,13 @@ namespace SolarWeb.Pneuma.Tests
       }
     };
 
-    private static GasDefinition Gas(string formula, float dHf, float ait = 0f, float lel = 0f, float potency = 0f) => new()
+    private static GasDefinition Gas(string formula, float dHf, float ait = 0f, float lel = 0f, float potency = 0f,
+      float uel = 75f, float velocity = 0f) => new()
     {
       Name = formula, ChemicalFormula = formula,
       Properties = new GasProperties
       {
-        EnthalpyOfFormation_Jmol = dHf, AutoIgnitionTemperature = ait, LowerExplosiveLimit = lel, UpperExplosiveLimit = lel > 0 ? 75f : 0f,
+        EnthalpyOfFormation_Jmol = dHf, AutoIgnitionTemperature = ait, LowerExplosiveLimit = lel, UpperExplosiveLimit = lel > 0 ? uel : 0f, LaminarBurningVelocity_ms = velocity,
         OxidizingPotency = potency, MolarHeatCapacityCp = 30f, CollisionDiameterAngstroms = 3.5f
       }
     };
@@ -50,13 +52,16 @@ namespace SolarWeb.Pneuma.Tests
         Atom("N", 7, 14.007f, 3.04f, 15, 5, 3, -3),
         Atom("O", 8, 15.999f, 3.44f, 16, -2),
         Atom("F", 9, 18.998f, 3.98f, 17, -1),
+        Atom("S", 16, 32.06f, 2.58f, 16, 6, 4, -2),
         Atom("Cl", 17, 35.45f, 3.16f, 17, 7, 1, -1),
       };
       var gases = new List<GasDefinition>
       {
         Gas("N2", 0), Gas("O2", 0), Gas("O3", 142670), Gas("N2O", 82050, potency: 0.6f), Gas("F2", 0), Gas("Cl2", 0),
-        Gas("H2", 0, 773f, 4f), Gas("CH4", -74870, 810f, 5f), Gas("CO", -110530, 882f, 12.5f), Gas("H3N", -45900, 924f, 15f),
+        Gas("H2", 0, 773f, 4f, velocity: 2.11f), Gas("CH4", -74870, 810f, 5f, uel: 15f, velocity: 0.37f),
+        Gas("CO", -110530, 882f, 12.5f), Gas("H3N", -45900, 924f, 15f, uel: 28f, velocity: 0.07f),
         Gas("CO2", -393510), Gas("H2O", -241826), Gas("HF", -273300), Gas("HCl", -92310), Gas("CF4", -933200), Gas("CCl4", -95980),
+        Gas("H2S", -20600, 505f, 4f, uel: 44f, velocity: 0.4f), Gas("O2S", -296840),
       };
       atoms = new AtomicRegistry();
       atoms.Initialize(atomList);
@@ -97,6 +102,16 @@ namespace SolarWeb.Pneuma.Tests
       Assert.That(heat, Is.EqualTo(802292f).Within(10f));
       Assert.That(registry.GasData.EnthalpyOfCombustion_Jmol[Id("CH4")], Is.EqualTo(802292f).Within(10f),
         "the fuel value other systems read follows the same chemistry");
+    }
+
+    [Test]
+    public void HydrogenSulfide_InOxygen_MakesOneSulfurDioxide_FromOneAndAHalfOxygen()
+    {
+      var (e, heat, p) = Recipe("H2S", "O2");
+      Assert.That(e, Is.EqualTo(6f).Within(1e-4), "2 H2S + 3 O2 -> 2 SO2 + 2 H2O");
+      Assert.That(Product(p, "O2S"), Is.EqualTo(1f).Within(1e-5));
+      Assert.That(Product(p, "H2O"), Is.EqualTo(1f).Within(1e-5));
+      Assert.That(heat, Is.EqualTo(-20600f + 296840f + 241826f).Within(10f));
     }
 
     [Test]
@@ -175,7 +190,69 @@ namespace SolarWeb.Pneuma.Tests
           $"{element} atoms are conserved");
     }
 
-    private Dictionary<string, long> RunBurn(Dictionary<string, long> start, int steps, out float tempRise)
+    /// <summary>A mixture at 101 kPa: fuel at the given percentage, the rest split by the oxygen share.</summary>
+    private static Dictionary<string, long> Mix(string fuel, double percent, double oxygenShare = 0.2095)
+    {
+      const double total = 2e9;
+      double f = total * percent / 100, rest = total - f;
+      return new Dictionary<string, long> { [fuel] = (long)f, ["O2"] = (long)(rest * oxygenShare), ["N2"] = (long)(rest * (1 - oxygenShare)) };
+    }
+
+    /// <summary>Seconds until 90% of the fuel that can burn has burned.</summary>
+    private float BurnSeconds(Dictionary<string, long> mix, string fuel, double burnable, float cells = 49f)
+    {
+      for (int steps = 1; steps <= 4000; steps++)
+        if (mix[fuel] - RunBurn(mix, steps, out _, cells)[fuel] >= 0.9 * burnable) return steps * 4f / 60f;
+      return float.PositiveInfinity;
+    }
+
+    private float Velocity(string fuel, float percent, float oxygenShare = 0.2095f)
+    {
+      ref var d = ref registry.GasData;
+      int f = Id(fuel);
+      float x = percent / 100f, electrons = (1f - x) * oxygenShare * 4f;
+      var (perFuel, heat, _) = Recipe(fuel, "O2");
+      float flameK = FlameSpeed.FlameTemperatureK(x * registry.AllGases[f].Properties.MolarHeatCapacityCp + (1f - x) * 29.2f, heat * System.MathF.Min(x, electrons / perFuel));
+      return FlameSpeed.BurningVelocity(d.BurningVelocity_ms[f], d.FlameReferenceTemperature_K[f], d.FlameActivation_K[f],
+        d.RichLimitEquivalence[f], d.RichLimitLogFactor[f], flameK, x * perFuel / electrons);
+    }
+
+    [TestCase("CH4", 9.48f, 5f, 15f, 0.37f)]
+    [TestCase("H2", 29.53f, 4f, 75f, 2.11f)]
+    [TestCase("NH3", 21.84f, 15f, 28f, 0.07f)]
+    public void FlameSpeed_MatchesMeasurement_AtStoichiometry_AndCrawlsAtBothLimits(string fuel, float stoich, float lel, float uel, float measured)
+    {
+      Assert.That(Velocity(fuel, stoich), Is.EqualTo(measured).Within(measured * 0.02f));
+      Assert.That(Velocity(fuel, lel), Is.EqualTo(FlameSpeed.LimitVelocity_ms).Within(0.002f));
+      Assert.That(Velocity(fuel, uel), Is.EqualTo(FlameSpeed.LimitVelocity_ms).Within(0.002f));
+      float stoichInOxygen = 400f / (4f + Recipe(fuel, "O2").electrons);
+      Assert.That(Velocity(fuel, stoichInOxygen, 1f), Is.GreaterThan(measured * 1.5f), "pure oxygen burns faster than air");
+      Assert.That(Velocity(fuel, stoich, 0.18f), Is.LessThan(measured), "extra inert gas slows it");
+    }
+
+    [Test]
+    public void BurnTime_FollowsFuel_Strength_AndRoomSize()
+    {
+      double Burnable(string fuel, double percent) => Mix(fuel, percent)[fuel];
+      float methane = BurnSeconds(Mix("CH4", 9.4), "CH4", Burnable("CH4", 9.4));
+      Assert.That(methane, Is.InRange(1.5f, 3.5f), "7 m at roughly 3 m/s");
+      Assert.That(BurnSeconds(Mix("H2", 29), "H2", Burnable("H2", 29)), Is.LessThan(methane / 3f));
+      Assert.That(BurnSeconds(Mix("CH4", 6), "CH4", Burnable("CH4", 6)), Is.GreaterThan(methane * 2f), "lean mixtures burn slowly");
+      Assert.That(BurnSeconds(Mix("CH4", 9.4), "CH4", Burnable("CH4", 9.4), cells: 196f), Is.EqualTo(methane * 2f).Within(0.3f),
+        "twice as far across takes twice as long");
+    }
+
+    [Test]
+    public void RichMixture_BurnsOnlyWhatItsOxygenReaches_AndConservesAtoms()
+    {
+      var start = Mix("CH4", 14);
+      var end = RunBurn(start, steps: 3000, out _);
+      Assert.That(start["CH4"] - end["CH4"], Is.EqualTo(start["O2"] / 2.0).Within(start["O2"] * 0.005));
+      foreach (string element in new[] { "C", "H", "O", "N" })
+        Assert.That(AtomTotal(end, element), Is.EqualTo(AtomTotal(start, element)).Within(AtomTotal(start, element) * 1e-5 + 5000));
+    }
+
+    private Dictionary<string, long> RunBurn(Dictionary<string, long> start, int steps, out float tempRise, float cells = 49f)
     {
       int n = registry.GasCount;
       ref var d = ref registry.GasData;
@@ -187,13 +264,17 @@ namespace SolarWeb.Pneuma.Tests
       var temp = new NativeArray<float>(1, Allocator.Temp); temp[0] = 1200f;
       var burning = new NativeArray<bool>(1, Allocator.Temp); burning[0] = true;
       var intensity = new NativeArray<float>(1, Allocator.Temp);
+      var front = new NativeArray<float>(1, Allocator.Temp);
+      var volume = new NativeArray<float>(1, Allocator.Temp); volume[0] = cells * 2.5f;
       var active = new NativeArray<int>(1, Allocator.Temp);
       var cp = new NativeArray<float>(1, Allocator.Temp); cp[0] = 30f;
       var pressure = new NativeArray<float>(1, Allocator.Temp); pressure[0] = 101f;
       var job = new ProcessRegionCombustion
       {
         ActiveRegionIndices = active, uMoles = u, TotalUMoles = totals, EffectiveTotalUMoles = totals,
-        TemperatureK = temp, IsBurning = burning, BurnIntensity = intensity,
+        TemperatureK = temp, IsBurning = burning, BurnIntensity = intensity, FlameFrontSpeed = front, RegionVolumes = volume,
+        BurningVelocity_ms = d.BurningVelocity_ms, FlameReferenceTemperature_K = d.FlameReferenceTemperature_K, FlameActivation_K = d.FlameActivation_K,
+        RichLimitEquivalence = d.RichLimitEquivalence, RichLimitLogFactor = d.RichLimitLogFactor,
         AutoIgnitionTemperature = d.AutoIgnitionTemperature, OxidizingPotency = d.OxidizingPotency, LowerExplosiveLimit = d.LowerExplosiveLimit,
         OxidizerSlotCount = d.OxidizerSlotCount, OxidizerSlot = d.OxidizerSlot, OxidizerElectronsPerMole = d.OxidizerElectronsPerMole,
         OxidizerLeftoverGas = d.OxidizerLeftoverGas, OxidizerLeftoverMoles = d.OxidizerLeftoverMoles, OxidizerHeat_Jmol = d.OxidizerHeat_Jmol,
@@ -206,7 +287,7 @@ namespace SolarWeb.Pneuma.Tests
       tempRise = temp[0] - 1200f;
       var result = new Dictionary<string, long>();
       foreach (var g in registry.AllGases) result[g.ChemicalFormula] = u[g.Id];
-      foreach (var f in new[] { "CH4", "HF", "CO2" }) result[f] = u[Id(f)];
+      foreach (var f in new[] { "CH4", "NH3", "HF", "CO2" }) result[f] = u[Id(f)];
       return result;
     }
 
